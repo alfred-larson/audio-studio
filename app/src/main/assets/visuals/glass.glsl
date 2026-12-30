@@ -17,6 +17,11 @@ vec3 rgb(vec2 coord) {
     return textureLod(uFiltered, vec2(uv.x, 1. - uv.y), 0.).rgb;
 }
 
+vec4 covered(vec3 color, vec2 uv, float coverage) {
+    if (coverage < 1.) color = mix(textureLod(uScene, uv, 0.).rgb, color, coverage);
+    return vec4(color, 1.);
+}
+
 void main() {
     vec2 uv = gl_FragCoord.xy / iResolution;
     if (pane.w == 0.) {
@@ -33,6 +38,7 @@ void main() {
     float width = max(.01, min(uOptics.w, halfMin * .96));
     vec2 normal;
     float depth;
+    float coverage = 1.;
     if (2. * h.x >= uLayout.x - .1) {
         // A bar only has one exposed edge. Its normal never flips halfway.
         normal = vec2(0., center.y < .5 * uLayout.y ? 1. : -1.);
@@ -44,9 +50,13 @@ void main() {
         float radial = length(corner);
         float nearest = min(side.x, side.y);
         float exact = max(radius, nearest) - radial;
-        if (exact < 0.) discard;
+        // Blend only the silhouette. Neither the inner highlight nor the
+        // content of the card is softened by this subpixel transition.
+        float distancePx = exact * min(pixels.x, pixels.y);
+        if (distancePx <= -.75) discard;
+        coverage = smoothstep(-.75, .75, distancePx);
         if (exact >= width || uOptics.w == 0.) {
-            outColor = vec4(rgb(coord), 1.);
+            outColor = covered(rgb(coord), uv, coverage);
             return;
         }
 
@@ -66,7 +76,7 @@ void main() {
         depth = mix(exact, rounded, (1. - arc) * inner);
     }
     if (depth >= width || uOptics.w == 0.) {
-        outColor = vec4(rgb(coord), 1.);
+        outColor = covered(rgb(coord), uv, coverage);
         return;
     }
     // A wide rim changes the reach, never the clear center. The same
@@ -91,5 +101,5 @@ void main() {
     }
     float light = abs(dot(normal, vec2(-.57, -.82)));
     float rim = uOptics.z * light * light * edge * exp(-1.3 * max(depth, 0.));
-    outColor = vec4(min(vec3(1.), color + rim), 1.);
+    outColor = covered(min(vec3(1.), color + rim), uv, coverage);
 }

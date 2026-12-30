@@ -180,6 +180,7 @@ internal class GlassPanes {
         private set
     var onBoundsChanged: (() -> Unit)? = null
     @Volatile var particles: ParticlePhysics? = null
+    @Volatile var gravity = ScreenGravity.Upright
     var onPoseChanged: (() -> Unit)? = null
     var pose by mutableStateOf(PanelPose.Flat)
         private set

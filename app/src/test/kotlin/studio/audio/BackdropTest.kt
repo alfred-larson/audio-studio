@@ -41,8 +41,8 @@ class BackdropTest {
             var lo = 1f
             var hi = 0f
             repeat(1200) { step ->
-                if (step % 200 == 0) field.updateDirection(3f, 7f, (step / 200) % 4)
-                field.advance(3f / 120f, 360f, 802f, n)
+                val g = ScreenGravity.from(3f, 7f, 6f, (step / 200) % 4)
+                field.advance(3f / 120f, 360f, 802f, n, g)
                 lo = min(lo, first.alpha)
                 hi = max(hi, first.alpha)
                 for (i in 0 until n) {
@@ -119,28 +119,66 @@ class BackdropTest {
             p.y = .5f
             field.advance(.04f, 380f, 720f, 1)
             check((p.y > .5f) == (style == ParticleStyle.SNOW))
-            field.updateDirection(9.8f, 0f, Surface.ROTATION_0)
-            repeat(40) { field.advance(.016f, 380f, 720f, 1) }
+            val g = ScreenGravity.from(9.8f, 0f, 0f, Surface.ROTATION_0)
+            repeat(40) { field.advance(.016f, 380f, 720f, 1, g) }
             check((p.x < .5f) == (style == ParticleStyle.SNOW))
         }
     }
 
-    @Test fun relativeTiltStartsAtRestRejectsNoiseAndRecentersOnRotation() {
-        val tilt = RelativeTilt()
-        fun yaw(angle: Float) = floatArrayOf(cos(angle), 0f, sin(angle), 0f, 1f, 0f, -sin(angle), 0f, cos(angle))
-        tilt.read(yaw(.4f), Surface.ROTATION_0, true)
-        tilt.read(yaw(.403f), Surface.ROTATION_0, true)
-        check(tilt.x == 0f && tilt.y == 0f)
-        tilt.read(yaw(1f), Surface.ROTATION_0, true)
-        check(abs(tilt.x - 1f) < .001f && tilt.y == 0f)
-        tilt.read(yaw(.4f), Surface.ROTATION_90, true)
-        check(tilt.x == 0f && tilt.y == 0f)
-        tilt.read(yaw(.1f), Surface.ROTATION_90, true)
-        check(tilt.y < -.4f && tilt.x == 0f)
-        val gravity = RelativeTilt()
-        gravity.read(floatArrayOf(0f, 9.8f, 0f), 0, false)
-        gravity.read(floatArrayOf(-2f, 7.8f, 4f), 0, false)
-        check(gravity.x > 0f && gravity.y < 0f)
+    @Test fun panelsFollowTheSnowAcrossAllScreenRotations() {
+        for (rotation in listOf(Surface.ROTATION_0, Surface.ROTATION_90,
+                Surface.ROTATION_180, Surface.ROTATION_270)) {
+            for (sign in listOf(-1f, 1f)) {
+                val x = 5f * sign
+                val y = 8.44f
+                val g = when (rotation) {
+                    Surface.ROTATION_90 -> ScreenGravity.from(y, x, 0f, rotation)
+                    Surface.ROTATION_180 -> ScreenGravity.from(x, -y, 0f, rotation)
+                    Surface.ROTATION_270 -> ScreenGravity.from(-y, -x, 0f, rotation)
+                    else -> ScreenGravity.from(-x, y, 0f, rotation)
+                }
+                check(g.side * sign > .7f && g.pitch == 0f)
+                check(g.downX * sign > .5f && g.downY > 0f)
+                val s = ParticlePhysics(ParticleStyle.SNOW, Random(45))
+                val p = s.particles.first()
+                p.x = .5f
+                p.y = .5f
+                repeat(100) { s.advance(.01f, 360f, 720f, 1, g) }
+                check((p.x - .5f) * g.side > 0f)
+                val pose = PanelPose(g.side, g.pitch)
+                check(pose.rotationX == 0f && pose.shiftX * sign > 0f)
+            }
+        }
+    }
+
+    @Test fun ordinaryPitchDoesNotMoveThePanelsAndDeepPitchOnlyRotatesThem() {
+        fun pitch(degrees: Int): ScreenGravity {
+            val a = Math.toRadians(degrees.toDouble())
+            return ScreenGravity.from(0f, (9.81 * cos(a)).toFloat(), (9.81 * sin(a)).toFloat(), 0)
+        }
+        for (deg in -65..65) {
+            val g = pitch(deg)
+            check(g.side == 0f && g.pitch == 0f)
+        }
+        for (deg in 66..90) {
+            val up = pitch(deg)
+            val down = pitch(-deg)
+            check(up.side == 0f && up.pitch < 0f && up.pitch == -down.pitch)
+            val pose = PanelPose(up.side, up.pitch)
+            check(pose.shiftX == 0f && pose.rotationY == 0f && abs(pose.rotationX) <= 2.71f)
+        }
+    }
+
+    @Test fun sensorNoiseAndNearFlatRollNeverSendCardsSideways() {
+        val upright = ScreenGravity.from(.4f, 9.8f, 0f, 0)
+        check(upright.side == 0f && upright.pitch == 0f)
+        for (dx in listOf(-1.4f, -.04f, 0f, .04f, 1.4f)) {
+            val flat = ScreenGravity.from(dx, 0f, 9.8f, 0)
+            check(flat.side == 0f && flat.downX == 0f && flat.downY > 0f)
+        }
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, 0f)) {
+            check(ScreenGravity.from(bad, 0f, 0f, 0) === ScreenGravity.Upright)
+        }
     }
 
     @Test fun glassCornersFollowAndroidLayerAtEachDensityAndPanelSize() {

@@ -795,7 +795,7 @@ private class BackgroundRenderer(
 
     private fun drawParticles(physics: ParticlePhysics, a: Appearance, dt: Float) {
         val count = physics.count(a.particleDensity)
-        physics.advance(dt * a.particleSpeed * .01f, widthDp, widthDp * height / width, count)
+        physics.advance(dt * a.particleSpeed * .01f, widthDp, widthDp * height / width, count, panes.gravity)
         for (i in 0 until count) {
             val p = physics.particles[i]
             sprites[i * 4] = p.x
@@ -861,7 +861,7 @@ private class BackgroundRenderer(
         glUniform4fv(lensUniforms[3], count, bounds, 2)
         glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
         val pose = panes.pose
-        glUniform4f(lensUniforms[6], pose.shiftX, pose.shiftY, pose.px, pose.py)
+        glUniform3f(lensUniforms[6], pose.shiftX, pose.px, pose.py)
         glUniform3f(lensUniforms[7], pose.xx, pose.yx, pose.yy)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture)

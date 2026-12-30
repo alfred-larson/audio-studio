@@ -13,15 +13,22 @@ float3 rgb(float2 coord) {
     return float3(scene.eval(clamp(coord * pixels, float2(.5), layoutDp.xy * pixels - .5)).rgb);
 }
 
+half4 covered(half4 color, float2 point, float coverage) {
+    if (coverage >= 1.) return color;
+    if (masked > 0.) return color * half(coverage);
+    return mix(scene.eval(point), color, half(coverage));
+}
+
 half4 main(float2 point) {
     float2 coord = point / pixels;
+    float feather = .75 / min(pixels.x, pixels.y);
     float4 pane = float4(0.);
     // Constant indexing keeps this portable to GPUs without dynamic loops.
     for (int i = 0; i < 16; ++i) {
         if (float(i) < layoutDp.w && pane.z == 0. &&
             coord.y >= clips[i].x && coord.y < clips[i].y &&
-            abs(coord.x - panels[i].x) <= panels[i].z &&
-            abs(coord.y - panels[i].y) <= panels[i].w) {
+            abs(coord.x - panels[i].x) <= panels[i].z + feather &&
+            abs(coord.y - panels[i].y) <= panels[i].w + feather) {
             pane = panels[i];
         }
     }
@@ -33,7 +40,9 @@ half4 main(float2 point) {
     float width = max(.01, min(optics.w, halfMin * .96));
     float2 normal;
     float depth;
+    float coverage = 1.;
     if (2. * h.x >= layoutDp.x - .1) {
+        if (abs(p.y) > h.y) return masked > 0. ? half4(0.) : scene.eval(point);
         // A bar only has one exposed edge. Its normal never flips halfway.
         normal = float2(0., center.y < .5 * layoutDp.y ? 1. : -1.);
         depth = h.y - normal.y * p.y;
@@ -44,8 +53,9 @@ half4 main(float2 point) {
         float radial = length(corner);
         float nearest = min(side.x, side.y);
         float exact = max(radius, nearest) - radial;
-        if (exact < 0.) return masked > 0. ? half4(0.) : scene.eval(point);
-        if (exact >= width || optics.w == 0.) return scene.eval(point);
+        if (exact <= -feather) return masked > 0. ? half4(0.) : scene.eval(point);
+        coverage = smoothstep(-feather, feather, exact);
+        if (exact >= width || optics.w == 0.) return covered(scene.eval(point), point, coverage);
 
         // Preserve the real rounded silhouette. Further inside, replace the
         // nearest-side switch by a smooth minimum and one continuous normal.
@@ -62,7 +72,7 @@ half4 main(float2 point) {
         float inner = 1. - smoothstep(.55 * width, width, exact);
         depth = mix(exact, rounded, (1. - arc) * inner);
     }
-    if (depth >= width || optics.w == 0.) return scene.eval(point);
+    if (depth >= width || optics.w == 0.) return covered(scene.eval(point), point, coverage);
     // A wide rim changes the reach, never the clear center. The same
     // decreasing curve drives both bending and physical channel separation.
     float t = clamp(depth / width, 0., 1.);
@@ -85,5 +95,5 @@ half4 main(float2 point) {
     }
     float light = abs(dot(normal, float2(-.57, -.82)));
     float rim = optics.z * light * light * edge * exp(-1.3 * max(depth, 0.));
-    return half4(min(float3(1.), color + rim), 1.);
+    return covered(half4(min(float3(1.), color + rim), 1.), point, coverage);
 }

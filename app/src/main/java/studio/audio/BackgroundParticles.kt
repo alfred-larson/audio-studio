@@ -1,12 +1,5 @@
 package studio.audio
 
-import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.view.Surface
-
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -18,7 +11,6 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 
@@ -44,7 +36,7 @@ internal fun BackgroundParticles(
 ) {
     if (!enabled) return
 
-    val context = LocalContext.current
+    val panes = LocalGlassPanes.current
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // One owner for particle motion: either the GL thread or the Compose frame loop.
@@ -55,34 +47,8 @@ internal fun BackgroundParticles(
     val frameInterval by rememberUpdatedState(1_000_000_000L / fps)
     val count by rememberUpdatedState(physics.count(densityPercent))
 
-    val sensorManager = remember(context) {
-        context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-    }
-
-    val sensor = remember(sensorManager, style) {
-        if (!style.followsGravity) null
-        else sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-    }
-
-    LaunchedEffect(lifecycle, sensor, physics, density) {
+    LaunchedEffect(lifecycle, physics, density, panes) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val listener = object : SensorEventListener {
-                override fun onSensorChanged(event: SensorEvent) {
-                    physics.updateDirection(
-                        event.values[0],
-                        event.values[1],
-                        view.display?.rotation ?: Surface.ROTATION_0
-                    )
-                }
-
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-            }
-
-            if (sensor != null) {
-                sensorManager.registerListener(listener, sensor, 50_000)
-            }
-
             var previous = 0L
             var next = 0L
 
@@ -104,12 +70,11 @@ internal fun BackgroundParticles(
                     }
 
                     previous = time
-                    physics.advance(dt * speedFactor, view.width / density, view.height / density, count)
+                    physics.advance(dt * speedFactor, view.width / density, view.height / density, count, panes.gravity)
                     revision.intValue++
                 }
             } finally {
                 if (scene != null && scene.particles === physics) scene.particles = null
-                sensorManager.unregisterListener(listener)
             }
         }
     }

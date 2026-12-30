@@ -15,7 +15,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.offset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -30,7 +32,6 @@ internal class PanelPose(x: Float, y: Float) {
     val rotationX = pitch * (180f / PI.toFloat())
     val rotationY = yaw * (180f / PI.toFloat())
     val shiftX = 4f * x
-    val shiftY = 3f * y
     val xx = cos(yaw)
     val yx = sin(pitch) * sin(yaw)
     val yy = cos(pitch)
@@ -47,73 +48,40 @@ internal class PanelPose(x: Float, y: Float) {
     }
 }
 
-// Read the shared sensor value only in the layer block. Android can transform
-// the recorded panel without replaying the editor's text, clipping and sliders
-// into a perspective Canvas every time the sensor moves.
-internal fun Modifier.panelMotion(scene: GlassPanes): Modifier = graphicsLayer {
-    val pose = scene.pose
-    translationX = pose.shiftX * density
-    translationY = pose.shiftY * density
-    rotationX = pose.rotationX
-    rotationY = pose.rotationY
-    cameraDistance = PanelPose.camera(density, size.width, size.height)
-    // Keep very tall scrolling containers out of the texture cache.
-    if (size.maxDimension <= 4096f && size.width * size.height <= 2_500_000f) {
-        compositingStrategy = CompositingStrategy.Offscreen
-    }
+// Transparent texels around the cached border let Android interpolate it
+// when rotated. The inverse inset outside the layer preserves the original
+// constraints, pivot, touch bounds and size reported to the glass renderer.
+private const val GUTTER_PX = 2
+private fun Modifier.layerInset(px: Int): Modifier = layout { measurable, constraints ->
+    val delta = 2 * px
+    val child = measurable.measure(constraints.offset(-delta, -delta))
+    layout(child.width + delta, child.height + delta) { child.place(px, px) }
 }
 
-/** Capture the normal of the screen in the phone's initial reference frame.
- * This handles yaw even when gravity is unchanged. */
-internal class RelativeTilt {
-    private val baseline = FloatArray(9)
-    private var reference = false
-    private var orientation = -1
-    var x = 0f
-        private set
-    var y = 0f
-        private set
+// Read the sensor value only inside the layer block, never during layout.
+internal fun Modifier.panelMotion(scene: GlassPanes): Modifier =
+    layerInset(-GUTTER_PX).graphicsLayer {
+        val pose = scene.pose
+        translationX = pose.shiftX * density
+        rotationX = pose.rotationX
+        rotationY = pose.rotationY
+        val margin = 2f * GUTTER_PX
+        cameraDistance = PanelPose.camera(density, size.width - margin, size.height - margin)
+        // Avoid allocating a texture when upright or for very tall containers.
+        compositingStrategy = if (pose !== PanelPose.Flat && size.maxDimension <= 4096f &&
+            size.width * size.height <= 2_500_000f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }.layerInset(GUTTER_PX)
 
-    fun read(values: FloatArray, rotation: Int, vector: Boolean) {
-        if (values.any { !it.isFinite() }) return
-        if (!reference || rotation != orientation) {
-            values.copyInto(baseline, endIndex = if (vector) 9 else 3)
-            reference = true
-            orientation = rotation
-            x = 0f
-            y = 0f
-            return
-        }
-        val dx: Float
-        val dy: Float
-        if (vector) {
-            dx = baseline[0] * values[2] + baseline[3] * values[5] + baseline[6] * values[8]
-            dy = baseline[1] * values[2] + baseline[4] * values[5] + baseline[7] * values[8]
-        } else {
-            dx = (baseline[0] - values[0]) / SensorManager.GRAVITY_EARTH
-            dy = (baseline[1] * values[2] - baseline[2] * values[1]) /
-                (SensorManager.GRAVITY_EARTH * SensorManager.GRAVITY_EARTH)
-        }
-        // Ignore small movements around neutral, then ease into the limit.
-        val length = sqrt(dx * dx + dy * dy)
-        val amount = ((length - .015f) / .42f).coerceIn(0f, 1f) / max(.015f, length)
-        when (rotation) {
-            Surface.ROTATION_90 -> { x = dy * amount; y = dx * amount }
-            Surface.ROTATION_180 -> { x = -dx * amount; y = dy * amount }
-            Surface.ROTATION_270 -> { x = -dy * amount; y = -dx * amount }
-            else -> { x = dx * amount; y = -dy * amount }
-        }
-    }
-}
-
-private class PanelMotionListener(
+private class BackdropSensor(
     private val scene: GlassPanes,
     private val rotation: () -> Int,
     private val strength: () -> Float
 ) : SensorEventListener, Choreographer.FrameCallback {
     private val frames = Choreographer.getInstance()
-    private val matrix = FloatArray(9)
-    private val tilt = RelativeTilt()
+    private var lastAcceleration = 0L
+    private var ax = 0f
+    private var ay = 0f
+    private var az = 0f
     private var previous = 0L
     private var scheduled = false
     private var x = 0f
@@ -124,18 +92,27 @@ private class PanelMotionListener(
 
     override fun onSensorChanged(event: SensorEvent) {
         if (closed) return
-        val vector = event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR ||
-            event.sensor.type == Sensor.TYPE_ROTATION_VECTOR
-        if (vector) SensorManager.getRotationMatrixFromVector(matrix, event.values)
-        tilt.read(if (vector) matrix else event.values, rotation(), vector)
+        val values = event.values
+        val gravity = if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+            // Low-pass the fallback sensor to suppress taps and brief shakes.
+            val dt = (event.timestamp - lastAcceleration) * 1e-9f
+            val k = if (lastAcceleration == 0L) 1f else 1f - exp(-dt.coerceAtLeast(0f) / .12f)
+            if (!values[0].isFinite() || !values[1].isFinite() || !values[2].isFinite()) return
+            ax += k * (values[0] - ax)
+            ay += k * (values[1] - ay)
+            az += k * (values[2] - az)
+            lastAcceleration = event.timestamp
+            ScreenGravity.from(ax, ay, az, rotation())
+        } else ScreenGravity.from(values[0], values[1], values[2], rotation())
+        scene.gravity = gravity
         val scale = strength()
-        val tx = tilt.x * scale
-        val ty = tilt.y * scale
+        if (scale == 0f) return
+        val tx = gravity.side * scale
+        val ty = gravity.pitch * scale
         // At rest sensor noise is usually much smaller than one visible pixel.
         // Always allow a return to neutral, including after a display rotation.
-        if (tx != 0f || ty != 0f) {
-            if (max(abs(tx - targetX), abs(ty - targetY)) < .012f) return
-        }
+        val recenter = tx == 0f && targetX != 0f || ty == 0f && targetY != 0f
+        if (!recenter && max(abs(tx - targetX), abs(ty - targetY)) < .006f) return
         targetX = tx
         targetY = ty
         schedule()
@@ -170,27 +147,27 @@ private class PanelMotionListener(
     fun close() {
         closed = true
         frames.removeFrameCallback(this)
+        scene.gravity = ScreenGravity.Upright
         scene.move(PanelPose.Flat)
     }
 }
 
 @Composable
-internal fun PanelParallax(appearance: Appearance) {
-    if (!appearance.tiltActive || !ValueAnimator.areAnimatorsEnabled()) return
+internal fun BackdropMotion(appearance: Appearance) {
+    val tilt = appearance.tiltActive && ValueAnimator.areAnimatorsEnabled()
+    if (!tilt && !(appearance.particles && appearance.particleStyle.followsGravity)) return
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scene = LocalGlassPanes.current
-    val strength by rememberUpdatedState(appearance.parallax * .01f)
-    LaunchedEffect(lifecycle, scene, view) {
+    val strength by rememberUpdatedState(if (tilt) appearance.parallax * .01f else 0f)
+    LaunchedEffect(lifecycle, scene, view, tilt) {
         val sensors = view.context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-            ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val sensor = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val listener = PanelMotionListener(scene, { view.display?.rotation ?: Surface.ROTATION_0 }, { strength })
-            if (!sensors.registerListener(listener, sensor, 16_000)) return@repeatOnLifecycle
+            val listener = BackdropSensor(scene, { view.display?.rotation ?: Surface.ROTATION_0 }, { strength })
+            if (!sensors.registerListener(listener, sensor, if (tilt) 16_000 else 50_000)) return@repeatOnLifecycle
             try {
                 awaitCancellation()
             } finally {

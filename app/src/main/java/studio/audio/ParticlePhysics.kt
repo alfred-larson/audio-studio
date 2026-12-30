@@ -48,11 +48,46 @@ internal class BackgroundParticle(random: Random, index: Int) {
     val crystal = index % 6 == 0
 }
 
+/** One immutable sample in screen coordinates for both particles and glass.
+ * The heading of the phone in the room never enters this calculation. */
+internal class ScreenGravity private constructor(
+    val downX: Float, val downY: Float, val side: Float, val pitch: Float
+) {
+    companion object {
+        val Upright = ScreenGravity(0f, 1f, 0f, 0f)
+
+        private fun ramp(value: Float, start: Float, end: Float): Float {
+            val t = ((abs(value) - start) / (end - start)).coerceIn(0f, 1f)
+            return sign(value) * t * t * (3f - 2f * t)
+        }
+
+        fun from(x: Float, y: Float, z: Float, rotation: Int): ScreenGravity {
+            val length = sqrt(x * x + y * y + z * z)
+            if (!length.isFinite() || length < 1.5f) return Upright
+            val dx: Float
+            val dy: Float
+            when (rotation) {
+                Surface.ROTATION_90 -> { dx = y; dy = x }
+                Surface.ROTATION_180 -> { dx = x; dy = -y }
+                Surface.ROTATION_270 -> { dx = -y; dy = -x }
+                else -> { dx = -x; dy = y }
+            }
+            val plane = sqrt(dx * dx + dy * dy)
+            // Below 4° of roll, leave the panel still. A nearly horizontal
+            // phone has too little projected gravity for a reliable side.
+            val side = ramp(dx / length, .06976f, .64279f) * ramp(plane, 1.5f, 3f)
+            // Pitch is intentionally subtle, and only active at 65°–82°
+            // from upright. The centre of the card stays at the same height.
+            val pitch = -.4f * ramp(z / length, .90631f, .99027f)
+            return if (plane < 1.5f) ScreenGravity(0f, .25f, 0f, pitch)
+            else ScreenGravity(dx / plane, dy / plane, side, pitch)
+        }
+    }
+}
+
 /** Positions are normalized, velocities are in dp/s. The shader and Canvas
  * fallback consume the same simulation and star frames. */
 internal class ParticlePhysics(val style: ParticleStyle, private val random: Random = Random.Default) {
-    @Volatile private var targetX = 0f
-    @Volatile private var targetY = 1f
     private var directionX = 0f
     private var directionY = 1f
 
@@ -62,33 +97,14 @@ internal class ParticlePhysics(val style: ParticleStyle, private val random: Ran
         }
     }
 
-    fun updateDirection(x: Float, y: Float, rotation: Int) {
-        val dx: Float
-        val dy: Float
-        when (rotation) {
-            Surface.ROTATION_90 -> { dx = y; dy = x }
-            Surface.ROTATION_180 -> { dx = x; dy = -y }
-            Surface.ROTATION_270 -> { dx = -y; dy = -x }
-            else -> { dx = -x; dy = y }
-        }
-        val length = sqrt(dx * dx + dy * dy)
-        if (!length.isFinite() || length < 1.5f) {
-            targetX = 0f
-            targetY = .25f
-        } else {
-            targetX = dx / length
-            targetY = dy / length
-        }
-    }
-
     fun count(densityPercent: Int) = (style.population * densityPercent * .01f)
         .roundToInt().coerceIn(1, particles.size)
 
-    fun advance(seconds: Float, w: Float, h: Float, count: Int) {
+    fun advance(seconds: Float, w: Float, h: Float, count: Int, gravity: ScreenGravity = ScreenGravity.Upright) {
         if (w <= 0f || h <= 0f) return
         val smoothing = 1f - exp(-seconds / .16f)
-        directionX += (targetX - directionX) * smoothing
-        directionY += (targetY - directionY) * smoothing
+        directionX += (gravity.downX - directionX) * smoothing
+        directionY += (gravity.downY - directionY) * smoothing
         for (index in 0 until count) {
             val p = particles[index]
             val z = p.depth
