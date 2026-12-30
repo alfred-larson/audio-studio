@@ -20,11 +20,35 @@ internal enum class SearchSite(val label: String, val preference: String) {
     BANDCAMP("Bandcamp", "search_bandcamp")
 }
 
+internal sealed interface OnlineTrack {
+    val site: SearchSite
+    val key: String
+    val title: String
+    val artist: String
+    val page: String
+    val duration: Int
+    val thumbnail: String?
+}
+
 internal data class SiteTrack(
-    val site: SearchSite, val id: Long, val title: String, val artist: String,
-    val page: String, val artwork: String?, val detail: String
-) {
-    val key get() = "${site.name}/$id"
+    override val site: SearchSite, val id: Long, override val title: String, override val artist: String,
+    override val page: String, val artwork: String?, val detail: String,
+    override val duration: Int = 0, val bandId: Long? = null
+) : OnlineTrack {
+    override val key get() = "${site.name}/$id"
+    override val thumbnail get() = artwork
+
+    fun extractorSource(): String {
+        require(id > 0)
+        return when (site) {
+            SearchSite.SOUNDCLOUD -> "https://api.soundcloud.com/tracks/$id"
+            SearchSite.BANDCAMP -> {
+                require(bandId != null && bandId > 0)
+                "studio-bc:$bandId:$id"
+            }
+            SearchSite.YOUTUBE -> error("Use the YouTube video ID")
+        }
+    }
 }
 
 internal data class SitePage(val tracks: List<SiteTrack>, val nextOffset: Int? = null)
@@ -68,11 +92,12 @@ internal fun soundCloudPage(response: JSONObject, offset: Int): SitePage {
         val artwork = (0 until (thumbnails?.length() ?: 0)).reversed().firstNotNullOfOrNull {
             thumbnails?.optJSONObject(it)?.optString("url")?.publicUrl("sndcdn.com")
         }
-        val length = row.optDouble("duration").takeIf { it.isFinite() && it >= 1 }?.let { durationLabel(it.roundToInt()) }
+        val seconds = row.optDouble("duration").takeIf { it.isFinite() && it >= 1 }?.roundToInt() ?: 0
+        val length = seconds.takeIf { it > 0 }?.let(::durationLabel)
         val date = row.optLong("timestamp").takeIf { it in 1..253402300799L }
             ?.let { dateFormat.format(Instant.ofEpochSecond(it)) }
         SiteTrack(SearchSite.SOUNDCLOUD, id, title, row.caption("uploader").ifEmpty { row.caption("artist") },
-            url, artwork, listOfNotNull(length, date).joinToString("  ·  "))
+            url, artwork, listOfNotNull(length, date).joinToString("  ·  "), duration = seconds)
     }
     val next = if (entries.length() >= SOUNDCLOUD_PAGE_SIZE) offset + entries.length() else null
     return SitePage(rows, next)
@@ -89,8 +114,9 @@ internal fun bandcampPage(response: JSONObject): SitePage {
         val art = row.optLong("art_id").takeIf { it > 0 }?.let {
             "https://f4.bcbits.com/img/a${it.toString().padStart(10, '0')}_7.jpg"
         } ?: row.optString("img").publicUrl("bcbits.com")
+        val bandId = row.optString("band_id").toLongOrNull()?.takeIf { it > 0 } ?: return@tracks null
         SiteTrack(SearchSite.BANDCAMP, id, title, row.caption("band_name"), url, art,
-            row.caption("album_name").takeUnless { it == title }.orEmpty())
+            row.caption("album_name").takeUnless { it == title }.orEmpty(), bandId = bandId)
     }
     // full_page returns a single ranked batch. There is no continuation token.
     return SitePage(tracks)

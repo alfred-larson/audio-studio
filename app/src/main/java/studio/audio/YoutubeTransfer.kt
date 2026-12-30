@@ -41,6 +41,7 @@ internal suspend fun <T> awaitYoutube(
     waitMs: Long = 24_000L,
     pollMs: Long = 1_000L,
     clock: () -> Long = { System.nanoTime() / 1_000_000L },
+    site: SearchSite = SearchSite.YOUTUBE,
     block: suspend () -> T
 ): T = coroutineScope {
     val timeout = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
@@ -50,6 +51,7 @@ internal suspend fun <T> awaitYoutube(
             val remaining = waitMs - (clock() - lastChange)
             check(remaining > 0) {
                 when {
+                    site != SearchSite.YOUTUBE -> "${site.label} timeout"
                     output == null -> localText("YouTube не отвечает. Проверьте соединение и повторите попытку.", "YouTube isn’t responding. Check your connection and try again.", "YouTube не відповідає. Перевірте з’єднання й повторіть спробу.")
                     lastSize == 0L -> (when (StudioLanguage.current) { StudioLanguage.EN -> "YouTube didn’t start the transfer within ${waitMs / 1000} s. Try again."; StudioLanguage.UK -> "YouTube не почав передавання аудіо за ${waitMs / 1000} с. Повторіть спробу."; StudioLanguage.RU -> "YouTube не начал передачу аудио за ${waitMs / 1000} с. Повторите попытку." })
                     else -> (when (StudioLanguage.current) { StudioLanguage.EN -> "Download interrupted. No data from YouTube for ${waitMs / 1000} s."; StudioLanguage.UK -> "Завантаження перервано. Від YouTube немає даних уже ${waitMs / 1000} с."; StudioLanguage.RU -> "Загрузка прервалась. От YouTube нет данных ${waitMs / 1000} с." })

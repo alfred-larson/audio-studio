@@ -18,7 +18,7 @@ Open a track, slow down a difficult passage and loop it while you adjust the sou
 
 - **Playback** — Build playlists, queue tracks, and switch between gapless playback and crossfade. Follow synchronized lyrics where available.
 - **Library** — Play files on your device, open direct HTTPS audio links or connect a WebDAV or Jellyfin library.
-- **Search** — In **Search → Where to search**, choose any combination of YouTube, SoundCloud and Bandcamp. Tap a SoundCloud or Bandcamp track to open it on the service, or press and hold to copy its link.
+- **Search** — In **Search → Where to search**, choose any combination of YouTube, SoundCloud and Bandcamp. Tap a result to listen in Audio Studio. Use the download button to save audio you have permission to edit and open it in the editor. Press and hold a SoundCloud or Bandcamp result to copy its link.
 - **Live analysis** — Watch the waveform, spectrum, peak meters and stereo field. The BPM display follows playback speed.
 - **Editing** — Trim a section, snap to beats, adjust pitch and speed independently, and compare your changes with the original.
 - **Effects** — Shape the sound with EQ, reverb, delay, compression, stereo balance and 8D motion.
@@ -52,6 +52,17 @@ The debug APK is written to `app/build/outputs/apk/debug/`. To generate unsigned
 ```sh
 ./gradlew -PsplitApks=true :app:assembleRelease
 ```
+
+<details>
+<summary>Test SoundCloud and Bandcamp offline</summary>
+
+The tests use the bundled yt-dlp and simulated service responses. Run them with Python 3.10 or later.
+
+```sh
+python3 -B app/src/test/python/test_site_extractors.py
+```
+
+</details>
 
 <details>
 <summary>Run the native audio tests</summary>

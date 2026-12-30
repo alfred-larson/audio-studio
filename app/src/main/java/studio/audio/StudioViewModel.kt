@@ -25,14 +25,16 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.*
 
-internal data class YoutubeDownload(
-    val track: YoutubeTrack,
+internal data class OnlineDownload(
+    val track: OnlineTrack,
     val stage: String,
     val percent: Int? = null,
     val saveAs: String? = null
 ) {
     val label get() = if (percent == null) stage else "$stage · $percent%"
 }
+
+internal data class OnlineFailure(val site: SearchSite, val message: String, val videoId: String? = null)
 
 class StudioViewModel(private val application: Application) {
 
@@ -387,9 +389,10 @@ class StudioViewModel(private val application: Application) {
         DiscoveryShelf(application, viewModelScope, music, device, catalog.network)
     }
     internal val youtube by lazy { YoutubeRepository(application) }
-    private var youtubeJob: Job? = null
-    private var youtubeDestination: CompletableDeferred<Uri?>? = null
-    internal var youtubeDownload by mutableStateOf<YoutubeDownload?>(null)
+    private var youtubeSearchJob: Job? = null
+    private var onlineDownloadJob: Job? = null
+    private var onlineDestination: CompletableDeferred<Uri?>? = null
+    internal var onlineDownload by mutableStateOf<OnlineDownload?>(null)
         private set
     internal var youtubeSearchFailed by mutableStateOf(false)
         private set
@@ -398,7 +401,7 @@ class StudioViewModel(private val application: Application) {
     internal var networkBlocked by mutableStateOf(false)
         private set
     private val youtubeQuery get() = catalog.query.submitted.orEmpty()
-    var youtubeResults by mutableStateOf(emptyList<YoutubeTrack>())
+    internal var youtubeResults by mutableStateOf(emptyList<YoutubeTrack>())
         private set
     private var youtubeSearchTerm = ""
     private var youtubeNext by mutableStateOf<YoutubePageKey?>(null)
@@ -411,9 +414,7 @@ class StudioViewModel(private val application: Application) {
         private set
     internal var youtubePaging by mutableStateOf(false)
         private set
-    internal var youtubeDownloadError by mutableStateOf<String?>(null)
-        private set
-    internal var youtubeErrorVideo by mutableStateOf<String?>(null)
+    internal var onlineDownloadError by mutableStateOf<OnlineFailure?>(null)
         private set
     var youtubeStatus by mutableStateOf("")
         private set
@@ -1452,17 +1453,13 @@ class StudioViewModel(private val application: Application) {
         }
     }
 
-    internal fun clearYoutubeDownloadError() {
-        if (youtubeDownload == null) {
-            if (youtubeStatus == youtubeDownloadError) youtubeStatus = ""
-            youtubeDownloadError = null
-            youtubeErrorVideo = null
-        }
+    internal fun clearOnlineDownloadError() {
+        if (onlineDownload == null) onlineDownloadError = null
     }
 
     fun searchYoutube() {
         val query = youtubeQuery.trim()
-        if (!catalog.network.youtube || query.isBlank() || youtubeSearching || youtubeDownload != null) return
+        if (!catalog.network.youtube || query.isBlank() || youtubeSearching || onlineDownload != null) return
         if (youtubeSearchTerm != query) {
             youtubeResults = emptyList()
             youtubeNext = null
@@ -1472,7 +1469,7 @@ class StudioViewModel(private val application: Application) {
         youtubeSearchFailed = false
         youtubePageError = false
         networkBlocked = false
-        clearYoutubeDownloadError()
+        clearOnlineDownloadError()
         if (runCatching { application.getSystemService(ConnectivityManager::class.java).activeNetwork == null }
                 .getOrDefault(false)) {
             youtubeSearchFailed = true
@@ -1482,7 +1479,7 @@ class StudioViewModel(private val application: Application) {
         }
         youtubeSearching = true
         youtubeStatus = appText(R.string.ui_searching_for_tracks)
-        youtubeJob = viewModelScope.launch {
+        youtubeSearchJob = viewModelScope.launch {
             try {
                 val page = youtube.search(query)
                 ensureActive()
@@ -1509,7 +1506,7 @@ class StudioViewModel(private val application: Application) {
     internal suspend fun loadMoreYoutube() {
         val next = youtubeNext ?: return
         val term = youtubeSearchTerm
-        if (!canPageYoutube || youtubePaging || youtubeSearching || youtubeDownload != null) return
+        if (!canPageYoutube || youtubePaging || youtubeSearching || onlineDownload != null) return
         youtubePaging = true
         youtubePageError = false
         try {
@@ -1529,71 +1526,72 @@ class StudioViewModel(private val application: Application) {
         }
     }
 
-    fun downloadYoutube(track: YoutubeTrack) {
-        if (youtubeSearching || youtubeDownload != null || busy) return
+    internal fun downloadOnline(track: OnlineTrack) {
+        if (track.site !in catalog.network.sites || onlineDownload != null || busy) return
         networkBlocked = false
-        clearYoutubeDownloadError()
-        youtubeDownload = YoutubeDownload(track, appText(R.string.ui_getting_audio_stream))
-        youtubeJob = viewModelScope.launch {
+        clearOnlineDownloadError()
+        onlineDownload = OnlineDownload(track, appText(R.string.ui_getting_audio_stream))
+        onlineDownloadJob = viewModelScope.launch {
             val directory = File(application.cacheDir, "youtube-import")
             try {
-                val (file, audio) = youtube.download(track, directory) { stage, percent ->
+                val (file, audio, seconds) = youtube.download(track, directory) { stage, percent ->
                     launch {
-                        if (youtubeDestination == null && youtubeDownload?.track?.id == track.id) {
-                            youtubeDownload = YoutubeDownload(track, stage, percent)
+                        if (onlineDestination == null && onlineDownload?.track?.key == track.key) {
+                            onlineDownload = OnlineDownload(track, stage, percent)
                         }
                     }
                 }
                 val name = track.title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
                     .take(120).trim().ifEmpty { "Audio" }
                 val destination = CompletableDeferred<Uri?>()
-                youtubeDestination = destination
-                youtubeDownload = YoutubeDownload(track, appText(R.string.ui_choose_where_to_save), saveAs = "$name.${file.extension}")
-                val uri = destination.await()
-                if (uri == null) {
-                    youtubeStatus = appText(R.string.ui_save_canceled)
-                    return@launch
-                }
-                youtubeDownload = YoutubeDownload(track, appText(R.string.ui_saving_audio))
-                importYoutube(track, file, uri)
-                youtubeStatus = appText(R.string.ui_saved_to_my_music_no_re_encoding, audio.description)
+                onlineDestination = destination
+                onlineDownload = OnlineDownload(track, appText(R.string.ui_choose_where_to_save), saveAs = "$name.${file.extension}")
+                val uri = destination.await() ?: return@launch
+                onlineDownload = OnlineDownload(track, appText(R.string.ui_saving_audio))
+                importOnline(track, file, uri, seconds)
+                if (track is YoutubeTrack) youtubeStatus = appText(R.string.ui_saved_to_my_music_no_re_encoding, audio.description)
             } catch (cancel: CancellationException) {
-                youtubeStatus = appText(R.string.ui_download_canceled)
+                throw cancel
             } catch (error: Exception) {
-                if (youtubeDestination == null) {
-                    youtubeStatus = youtubeError(error, appText(R.string.ui_audio_download_failed))
-                    youtubeErrorVideo = track.id.takeIf { youtubeIssue(error.message.orEmpty())?.openVideo == true }
-                } else {
-                    youtubeStatus = youtubeErrorText(error.message.orEmpty(), appText(R.string.ui_couldnt_save_audio))
-                    status = youtubeStatus
+                val detail = error.message.orEmpty()
+                val message = when {
+                    onlineDestination != null -> appText(R.string.ui_couldnt_save_audio)
+                    track is YoutubeTrack -> youtubeError(error, appText(R.string.ui_audio_download_failed))
+                    else -> mediaErrorText(track.site, detail, appText(R.string.ui_audio_download_failed))
                 }
-                youtubeDownloadError = youtubeStatus
+                val video = (track as? YoutubeTrack)?.id?.takeIf { youtubeIssue(detail)?.openVideo == true }
+                onlineDownloadError = OnlineFailure(track.site, message, video)
+                if (onlineDestination != null) status = message
             } finally {
                 try {
                     withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
                 } finally {
                     // Resuming on Main after cleanup can itself throw cancellation.
-                    youtubeDestination = null
-                    youtubeDownload = null
+                    onlineDestination = null
+                    onlineDownload = null
                 }
             }
         }
     }
 
-    fun openYoutubePicker() {
-        youtubeDownload = youtubeDownload?.copy(saveAs = null)
+    fun openOnlinePicker() {
+        onlineDownload = onlineDownload?.copy(saveAs = null)
     }
 
-    fun finishYoutubePicker(uri: Uri?) {
-        youtubeDestination?.complete(uri)
+    fun finishOnlinePicker(uri: Uri?) {
+        onlineDestination?.complete(uri)
     }
 
-    fun cancelYoutube() {
+    fun cancelYoutubeSearch() {
+        youtubeSearchJob?.cancel()
+    }
+
+    fun cancelOnlineDownload() {
         // The system document picker stops the activity while it waits for a destination.
-        if (youtubeDestination == null || youtubeDownload?.saveAs != null) youtubeJob?.cancel()
+        if (onlineDestination == null || onlineDownload?.saveAs != null) onlineDownloadJob?.cancel()
     }
 
-    private suspend fun importYoutube(track: YoutubeTrack, file: File, destination: Uri) {
+    private suspend fun importOnline(track: OnlineTrack, file: File, destination: Uri, seconds: Int) {
         val resolver = application.contentResolver
 
         withContext(Dispatchers.IO) {
@@ -1622,10 +1620,10 @@ class StudioViewModel(private val application: Application) {
         val added = LibraryTrack(
             uri = destination.toString(),
             name = "${track.title}.${file.extension}",
-            folder = "YouTube",
+            folder = track.site.label,
             online = true,
             artist = track.artist.mediaLabel(150),
-            seconds = track.duration.coerceAtLeast(0)
+            seconds = seconds.coerceAtLeast(0)
         )
 
         music.merge(listOf(added))

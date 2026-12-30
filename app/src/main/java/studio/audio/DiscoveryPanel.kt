@@ -46,7 +46,7 @@ private fun DiscoveryItem(
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val haptics = rememberPixelHaptics()
-    YoutubeSongRow(video, selected, playing, pending, enabled, listen, dates) {
+    OnlineSongRow(video, selected, playing, pending, enabled, listen, dates) {
         IconToggleButton(checked = liked, onCheckedChange = { haptics.click(); vote() }, enabled = editable) {
             StudioIcon(if (liked) Glyph.Favorite else Glyph.Heart,
                 if (liked) appText(R.string.ui_remove_like) else appText(R.string.ui_more_like_this),

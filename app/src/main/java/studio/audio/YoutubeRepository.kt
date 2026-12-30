@@ -2,6 +2,9 @@ package studio.audio
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import coil.imageLoader
+import coil.request.ImageRequest
 
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
@@ -20,6 +23,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 import org.json.JSONObject
 
@@ -28,8 +32,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-
-data class YoutubeStream(val url: String, val headers: Map<String, String>)
 
 class YoutubeRepository(private val context: Context) {
 
@@ -83,11 +85,29 @@ class YoutubeRepository(private val context: Context) {
     }
 
     private suspend fun audioRequest(
-        track: YoutubeTrack,
+        track: OnlineTrack,
+        preview: Boolean,
         progress: ((Int?) -> Unit)? = null,
         configure: YoutubeDLRequest.() -> Unit
     ): YoutubeDLResponse {
         initialize()
+        if (track is SiteTrack) {
+            val plugins = catalogPlugins()
+            val source = request(track.extractorSource()).apply {
+                addOption("--no-plugin-dirs")
+                addOption("--plugin-dirs", plugins.absolutePath)
+                addOption("--no-playlist")
+                addOption("-f", if (preview) SITE_PREVIEW else SITE_AUDIO)
+                addOption("-S", "quality,abr,asr,acodec,proto")
+                if (!preview) {
+                    addOption("--downloader", "native")
+                    addOption("--concurrent-fragments", "4")
+                }
+                configure()
+            }
+            return execute(source, progress)
+        }
+        require(track is YoutubeTrack)
         require(track.id.matches(discoveryVideoId))
         // A second WEB/TV extraction can use up the entire startup budget
         // in QuickJS before the first byte. Keep preview and save on the
@@ -137,16 +157,17 @@ class YoutubeRepository(private val context: Context) {
         return videoPage(JSONObject(response.out), offset, end - offset)
     }
 
-    // Load the bundled thumbnail-only search plugin exclusively on scsearch
-    // requests. YouTube and the normal SoundCloud extractor stay untouched.
-    private suspend fun searchPlugins(): File = initMutex.withLock {
+    // Both modules are shipped in the signed APK and loaded only for the two
+    // sites they handle. They never enter a YouTube request.
+    private suspend fun catalogPlugins(): File = initMutex.withLock {
         val root = File(context.noBackupFilesDir, "search-plugins")
-        val module = File(root, "studio/yt_dlp_plugins/extractor/studio_sc.py")
-        val code = context.resources.openRawResource(R.raw.studio_sc).use { it.readBytes() }
-        if (module.length() != code.size.toLong() || !module.readBytes().contentEquals(code)) {
-            val directory = checkNotNull(module.parentFile)
-            check(directory.mkdirs() || directory.isDirectory)
-            val temp = File(directory, "studio_sc.tmp")
+        val directory = File(root, "studio/yt_dlp_plugins/extractor")
+        check(directory.mkdirs() || directory.isDirectory)
+        for ((name, res) in listOf("studio_sc" to R.raw.studio_sc, "studio_bc" to R.raw.studio_bc)) {
+            val module = File(directory, "$name.py")
+            val code = context.resources.openRawResource(res).use { it.readBytes() }
+            if (module.length() == code.size.toLong() && module.readBytes().contentEquals(code)) continue
+            val temp = File(directory, "$name.tmp")
             temp.writeBytes(code)
             check(temp.renameTo(module))
         }
@@ -155,7 +176,7 @@ class YoutubeRepository(private val context: Context) {
 
     internal suspend fun searchSoundCloud(query: String, offset: Int): SitePage = withContext(Dispatchers.IO) {
         initialize()
-        val plugins = searchPlugins()
+        val plugins = catalogPlugins()
         val end = offset + SOUNDCLOUD_PAGE_SIZE
         val request = request("scsearch$end:$query").apply {
             addOption("--no-plugin-dirs")
@@ -170,30 +191,38 @@ class YoutubeRepository(private val context: Context) {
         soundCloudPage(JSONObject(result.out), offset)
     }
 
-    suspend fun stream(track: YoutubeTrack): YoutubeStream = withContext(Dispatchers.IO) {
-        val response = awaitYoutube {
-            audioRequest(track) {
+    internal suspend fun stream(track: OnlineTrack): OnlineStream = withContext(Dispatchers.IO) {
+        val response = awaitYoutube(waitMs = if (track is SiteTrack) 38_000L else 24_000L, site = track.site) {
+            audioRequest(track, preview = true) {
                 addOption("--skip-download")
-                addOption("-f", "bestaudio[protocol=https]/best[protocol=https][height<=360]")
-                addOption("-S", AUDIO_ORDER)
+                if (track is YoutubeTrack) {
+                    addOption("-f", "bestaudio[protocol=https]/best[protocol=https][height<=360]")
+                    addOption("-S", AUDIO_ORDER)
+                }
                 addOption("--dump-single-json")
             }
         }
-        val json = JSONObject(response.out)
-        val url = json.optString("url", "")
-        require(url.startsWith("https://") && !url.contains(".m3u8")) {
-            appText(R.string.ui_no_audio_stream_available_for_this_track)
+        selectedStream(track, JSONObject(response.out))
+    }
+
+    private suspend fun siteCover(track: SiteTrack, directory: File): File? {
+        val url = track.thumbnail ?: return null
+        // Reuse the artwork already displayed in search. These covers are
+        // square and don't need YouTube's letterbox detection or video IDs.
+        return withTimeoutOrNull(5_000L) {
+            try {
+                val request = ImageRequest.Builder(context).data(url).size(600).allowHardware(false).build()
+                val bitmap = (context.imageLoader.execute(request).drawable as? BitmapDrawable)?.bitmap
+                    ?: return@withTimeoutOrNull null
+                val cover = File(directory, "cover.jpg")
+                val ok = cover.outputStream().buffered().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+                cover.takeIf { ok && it.length() in 1..1_048_576 }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            }
         }
-
-        val headers = mutableMapOf<String, String>()
-        val sourceHeaders = json.optJSONObject("http_headers")
-
-        listOf("User-Agent", "Accept", "Accept-Language", "Referer").forEach { key ->
-            val value = sourceHeaders?.optString(key)?.takeIf { it.isNotBlank() }
-            if (value != null) headers[key] = value
-        }
-
-        YoutubeStream(url = url, headers = headers)
     }
 
     private suspend fun fetchCover(track: YoutubeTrack, directory: File): File? {
@@ -287,38 +316,46 @@ class YoutubeRepository(private val context: Context) {
         }
     }
 
-    internal data class Downloaded(val file: File, val audio: OriginalAudio)
+    internal data class Downloaded(val file: File, val audio: OriginalAudio, val seconds: Int)
 
     internal suspend fun download(
-        track: YoutubeTrack,
+        track: OnlineTrack,
         directory: File,
         progress: (String, Int?) -> Unit
     ): Downloaded = withContext(Dispatchers.IO) {
         directory.deleteRecursively()
         require(directory.mkdirs()) { appText(R.string.ui_couldnt_create_a_temporary_folder) }
 
-        awaitYoutube(directory) {
-            youtubeTransfer(directory, { progress(appText(R.string.ui_refreshing_link), null) }) {
-                audioRequest(track, { progress(appText(R.string.ui_youtube_repository_downloading_audio), it) }) {
+        awaitYoutube(directory, waitMs = if (track is SiteTrack) 45_000L else 24_000L, site = track.site) {
+            val transfer: suspend () -> Unit = {
+                audioRequest(track, preview = false, progress = { progress(appText(R.string.ui_youtube_repository_downloading_audio), it) }) {
                     addOption("--no-mtime")
                     addOption("--fixup", "never")
                     addOption("--max-filesize", "512M")
                     addOption("--abort-on-unavailable-fragments")
                     addOption("--newline")
                     addOption("--progress-delta", "0.3")
-                    addOption("-f", AUDIO_FORMATS)
-                    addOption("-S", AUDIO_ORDER)
+                    if (track is YoutubeTrack) {
+                        addOption("-f", AUDIO_FORMATS)
+                        addOption("-S", AUDIO_ORDER)
+                    }
                     addOption("-o", File(directory, "raw.%(ext)s").absolutePath)
                 }
             }
+            if (track is YoutubeTrack) youtubeTransfer(directory, {
+                progress(appText(R.string.ui_refreshing_link), null)
+            }, run = transfer) else transfer()
         }
         val source = directory.listFiles()?.firstOrNull {
-            it.nameWithoutExtension == "raw" && it.length() > 0L &&
-                it.extension.lowercase() in setOf("m4a", "webm", "opus", "ogg", "aac", "mp3", "mp4", "flac", "alac")
+            it.nameWithoutExtension == "raw" && it.length() in 1..536_870_912L &&
+                it.extension.lowercase() in setOf("m4a", "webm", "opus", "ogg", "aac", "mp3", "mp4", "flac", "alac", "wav", "aiff", "aif")
         } ?: error(appText(R.string.ui_couldnt_retrieve_audio_the_maximum_file_size))
 
         progress(appText(R.string.ui_downloading_artwork), null)
-        val cover = fetchCover(track, directory)
+        val cover = when (track) {
+            is YoutubeTrack -> fetchCover(track, directory)
+            is SiteTrack -> siteCover(track, directory)
+        }
         val result = saveOriginal(source, track, cover, progress)
         source.delete()
         cover?.delete()
@@ -328,12 +365,12 @@ class YoutubeRepository(private val context: Context) {
     // Everything below this point is local. Inspect the audio stream rather
     // than guessing the codec from the extension (e.g. WebM can contain Vorbis).
     internal suspend fun saveOriginal(
-        source: File, track: YoutubeTrack, cover: File?, progress: (String, Int?) -> Unit
+        source: File, track: OnlineTrack, cover: File?, progress: (String, Int?) -> Unit
     ): Downloaded = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val probe = FFprobeKit.executeWithArguments(arrayOf(
             "-hide_banner", "-v", "error", "-protocol_whitelist", "file",
-            "-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate",
+            "-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate:format=duration",
             "-of", "json", "-i", source.absolutePath
         ))
         currentCoroutineContext().ensureActive()
@@ -358,6 +395,8 @@ class YoutubeRepository(private val context: Context) {
             ffmpeg(original.arguments(source, output, tags, null, null))
         }
         check(output.length() > 0) { appText(R.string.ui_youtube_repository_couldnt_save_audio) }
-        Downloaded(output, original)
+        val seconds = JSONObject(probe.output).optJSONObject("format")?.optDouble("duration")
+            ?.takeIf { it.isFinite() && it > 0 }?.let { (it + 0.5).toInt() } ?: track.duration
+        Downloaded(output, original, seconds)
     }
 }

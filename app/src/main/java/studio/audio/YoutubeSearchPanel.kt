@@ -1,6 +1,9 @@
 package studio.audio
 
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
@@ -95,26 +98,28 @@ internal fun ColumnScope.SearchPanel(
     val shown = if (expanded) matches else matches.take(if (submitted) 3 else 6)
     val colors = MaterialTheme.colorScheme
     val searching = vm.youtubeSearching
-    val download = vm.youtubeDownload
+    val download = vm.onlineDownload
     val busy = searching || download != null
     var preparing by remember { mutableStateOf<String?>(null) }
-    var active by remember { mutableStateOf<String?>(null) }
+    var active by remember { mutableStateOf<OnlineTrack?>(null) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var previewStatus by remember { mutableStateOf<String?>(null) }
     var previewErrorVideo by remember { mutableStateOf<String?>(null) }
-    val downloadError = vm.youtubeDownloadError.takeIf { vm.currentYoutubeSearch || discover }
-    val errorVideo = if (previewStatus != null) previewErrorVideo else vm.youtubeErrorVideo.takeIf { downloadError != null }
-    val status = previewStatus ?: downloadError ?: vm.youtubeStatus.takeIf {
+    val downloadError = vm.onlineDownloadError?.takeIf { it.site in network.sites && (!discover || it.site == SearchSite.YOUTUBE) }
+    val errorVideo = if (previewStatus != null) previewErrorVideo else downloadError?.videoId
+    val status = previewStatus ?: downloadError?.message ?: vm.youtubeStatus.takeIf {
         (!discover && vm.currentYoutubeSearch) || searching || download != null
     }.orEmpty()
 
     val preview = remember {
-        YoutubePreview(
+        OnlinePreview(
             context = context,
+            onPrepared = { preparing = null },
             onState = { vm.previewPlaying = it },
             onError = {
-                previewErrorVideo = active.takeIf { _ -> youtubeIssue(it)?.openVideo == true }
-                previewStatus = youtubeErrorText(it, appText(R.string.ui_preview_unavailable))
+                val track = active
+                previewErrorVideo = (track as? YoutubeTrack)?.id?.takeIf { _ -> youtubeIssue(it)?.openVideo == true }
+                previewStatus = mediaErrorText(track?.site ?: SearchSite.YOUTUBE, it, appText(R.string.ui_preview_unavailable))
                 active = null
                 preparing = null
             }
@@ -134,8 +139,20 @@ internal fun ColumnScope.SearchPanel(
         onStopOrDispose { stopPreview() }
     }
 
+    // Resolution and playback use different network clients. Bound the
+    // wait for the first decoded audio even when a playlist never starts.
+    LaunchedEffect(active?.key, preparing) {
+        val track = active ?: return@LaunchedEffect
+        if (preparing != track.key) return@LaunchedEffect
+        delay(25_000L)
+        if (active?.key == track.key && preparing == track.key) {
+            stopPreview()
+            previewStatus = mediaErrorText(track.site, "timeout", appText(R.string.ui_preview_unavailable))
+        }
+    }
+
     LifecycleResumeEffect(download?.saveAs) {
-        vm.youtubeDownload?.saveAs?.let(save)
+        vm.onlineDownload?.saveAs?.let(save)
         onPauseOrDispose {}
     }
 
@@ -149,8 +166,8 @@ internal fun ColumnScope.SearchPanel(
         if (browser.submit()) vm.searchYoutube()
     }
 
-    fun preparePreview(track: YoutubeTrack, retry: Boolean) {
-        preparing = track.id
+    fun preparePreview(track: OnlineTrack, retry: Boolean) {
+        preparing = track.key
         previewStatus = appText(if (retry) R.string.ui_refreshing_link else R.string.ui_preparing_audio)
 
         previewJob = scope.launch {
@@ -158,46 +175,48 @@ internal fun ColumnScope.SearchPanel(
                 if (retry) delay(850L)
                 val stream = vm.youtube.stream(track)
 
-                if (preparing == track.id) {
-                    active = track.id
+                if (preparing == track.key && previewJob === coroutineContext[Job]) {
+                    active = track
                     val renew: (() -> Unit)? = if (retry) null else ({
-                        if (active == track.id) {
+                        if (active?.key == track.key) {
                             active = null
                             preparePreview(track, true)
                         }
                     })
+                    previewStatus = if (stream.excerpt) localText("Только фрагмент", "Preview only", "Лише уривок") +
+                        " · " + track.title else track.title
                     preview.start(stream, renew)
-                    previewStatus = track.title
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
+                if (previewJob !== coroutineContext[Job]) return@launch
+                preview.release()
                 active = null
+                preparing = null
                 val message = error.message.orEmpty()
-                previewErrorVideo = track.id.takeIf { youtubeIssue(message)?.openVideo == true }
-                previewStatus = youtubeErrorText(message, appText(R.string.ui_preview_unavailable))
-            } finally {
-                if (preparing == track.id && previewJob === coroutineContext[Job]) preparing = null
+                previewErrorVideo = (track as? YoutubeTrack)?.id?.takeIf { youtubeIssue(message)?.openVideo == true }
+                previewStatus = mediaErrorText(track.site, message, appText(R.string.ui_preview_unavailable))
             }
         }
     }
 
-    fun listen(track: YoutubeTrack) {
-        if (busy) return
-        if (active == track.id) {
+    fun listen(track: OnlineTrack) {
+        if (download != null || track.site !in network.sites) return
+        if (active?.key == track.key) {
             preview.toggle()
             return
         }
         stopPreview()
-        vm.clearYoutubeDownloadError()
+        vm.clearOnlineDownloadError()
         vm.pause()
         preparePreview(track, false)
     }
 
     fun edit(value: String) {
         if (query.text == value) return
-        vm.clearYoutubeDownloadError()
-        if (searching) vm.cancelYoutube()
+        vm.clearOnlineDownloadError()
+        if (searching) vm.cancelYoutubeSearch()
         if (active != null || preparing != null || previewStatus != null) stopPreview()
         list.requestScrollToItem(0)
         if ("://" in value) {
@@ -231,8 +250,8 @@ internal fun ColumnScope.SearchPanel(
         else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically) {
             val label = download?.label ?: status
-            var seconds by remember(label, download?.track?.id, preparing) { mutableIntStateOf(0) }
-            if (percent == null) LaunchedEffect(label, download?.track?.id, preparing) {
+            var seconds by remember(label, download?.track?.key, preparing) { mutableIntStateOf(0) }
+            if (percent == null) LaunchedEffect(label, download?.track?.key, preparing) {
                 while (true) {
                     delay(1_000L)
                     seconds++
@@ -244,7 +263,13 @@ internal fun ColumnScope.SearchPanel(
             } else {
                 Text("$label$time", Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
             }
-            TextButton(onClick = { if (busy) vm.cancelYoutube() else stopPreview() }) {
+            TextButton(onClick = {
+                when {
+                    download != null -> vm.cancelOnlineDownload()
+                    preparing != null -> stopPreview()
+                    else -> vm.cancelYoutubeSearch()
+                }
+            }) {
                 Text(appText(R.string.ui_cancel))
             }
         }
@@ -255,7 +280,8 @@ internal fun ColumnScope.SearchPanel(
             maxLines = 4,
             overflow = TextOverflow.Ellipsis,
             fontSize = 12.sp,
-            color = if (errorVideo != null || vm.networkBlocked || status == downloadError || vm.youtubeSearchFailed) colors.error else colors.onSurfaceVariant
+            color = if (downloadError != null || (previewStatus != null && active == null) ||
+                (previewStatus == null && vm.youtubeSearchFailed)) colors.error else colors.onSurfaceVariant
         )
 
         if (errorVideo != null && discoveryVideoId.matches(errorVideo)) {
@@ -273,11 +299,11 @@ internal fun ColumnScope.SearchPanel(
                     Text(appText(R.string.ui_open_in_youtube), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { stopPreview(); vm.clearYoutubeDownloadError() }) {
+                IconButton(onClick = { stopPreview(); vm.clearOnlineDownloadError() }) {
                     StudioIcon(Glyph.Close, appText(R.string.ui_youtube_search_panel_dismiss_message))
                 }
             }
-        } else if (vm.networkBlocked) {
+        } else if (vm.networkBlocked && previewStatus == null && network.youtube) {
             TextButton(
                 onClick = {
                     val intent = Intent(
@@ -294,11 +320,11 @@ internal fun ColumnScope.SearchPanel(
     }
 
     if (discover) {
-        DiscoveryPanel(vm.discovery, vm.youtube.dates, active, preparing, vm.previewPlaying, busy, !vm.busy,
+        DiscoveryPanel(vm.discovery, vm.youtube.dates, active?.key, preparing, vm.previewPlaying, busy, !vm.busy,
             addMusic = addMusic, browseDevice = browseDevice,
             listen = ::listen, stop = ::stopPreview, save = { track ->
                 stopPreview()
-                vm.downloadYoutube(track)
+                vm.downloadOnline(track)
             })
         return
     }
@@ -338,6 +364,32 @@ internal fun ColumnScope.SearchPanel(
         keyboard?.hide()
         play(request)
     }
+    val resultRow: @Composable (OnlineTrack) -> Unit = { track ->
+        val selected = active?.key == track.key
+        val playing = selected && vm.previewPlaying
+        val pending = preparing == track.key
+        val enabled = download == null && (track is SiteTrack || !searching)
+        OnlineSongRow(track, selected, playing, pending, enabled, ::listen, vm.youtube.dates) {
+            if (pending) {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                IconButton(enabled = enabled, onClick = { listen(track) }) {
+                    StudioIcon(if (playing) Glyph.Pause else Glyph.PlayArrow,
+                        appText(if (playing) R.string.ui_pause else R.string.ui_preview))
+                }
+            }
+            IconButton(enabled = enabled && !vm.busy, onClick = {
+                keyboard?.hide()
+                stopPreview()
+                vm.downloadOnline(track)
+            }) {
+                StudioIcon(Glyph.Download, appText(R.string.ui_download_and_open_in_editor))
+            }
+        }
+    }
+
     LazyColumn(state = resultList, modifier = Modifier.weight(1f).clipToBounds(),
         contentPadding = PaddingValues(bottom = 16.dp)) {
         if (query.term.isEmpty()) {
@@ -407,7 +459,7 @@ internal fun ColumnScope.SearchPanel(
                 SiteTitle(if (vm.youtubeMusicSearch) "YouTube Music" else "YouTube",
                     if (more) ({ focusSite(SearchSite.YOUTUBE) }) else null)
                 if (overview && searching) {
-                    SiteProgress(vm::cancelYoutube)
+                    SiteProgress(vm::cancelYoutubeSearch)
                 } else if (overview && results.isEmpty()) {
                     val retry = !busy && (vm.youtubeSearchFailed || vm.youtubeStatus.isEmpty())
                     SiteNotice(vm.youtubeStatus.ifEmpty { appText(R.string.ui_operation_canceled) },
@@ -417,34 +469,7 @@ internal fun ColumnScope.SearchPanel(
         }
         items(items = if (overview) results.take(SITE_PREVIEW_COUNT) else results,
             key = { "video/" + it.id }, contentType = { "youtube-result" }) { track ->
-            YoutubeSongRow(track, active == track.id, active == track.id && vm.previewPlaying,
-                preparing == track.id, !busy, ::listen, vm.youtube.dates) {
-                if (preparing == track.id) {
-                    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    }
-                } else {
-                    IconButton(enabled = !busy, onClick = { listen(track) }) {
-                        StudioIcon(
-                            imageVector = if (active == track.id && vm.previewPlaying) {
-                                Glyph.Pause
-                            } else {
-                                Glyph.PlayArrow
-                            },
-                            contentDescription = if (active == track.id && vm.previewPlaying) appText(R.string.ui_pause)
-                                else appText(R.string.ui_preview)
-                        )
-                    }
-                }
-
-                IconButton(enabled = !busy && !vm.busy, onClick = {
-                    keyboard?.hide()
-                    stopPreview()
-                    vm.downloadYoutube(track)
-                }) {
-                    StudioIcon(Glyph.Download, contentDescription = appText(R.string.ui_download_and_open_in_editor))
-                }
-            }
+            resultRow(track)
         }
         if (canPage && (vm.youtubePaging || vm.youtubePageError)) {
             item(key = "youtube-pagination") {
@@ -458,30 +483,38 @@ internal fun ColumnScope.SearchPanel(
             }
         }
         for (attempt in attempts) {
-            siteGroup(attempt, overview, ::focusSite, ::stopPreview)
+            siteGroup(attempt, overview, ::focusSite, resultRow)
         }
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun YoutubeSongRow(
-    track: YoutubeTrack,
+internal fun <T : OnlineTrack> OnlineSongRow(
+    track: T,
     selected: Boolean,
     playing: Boolean,
     pending: Boolean,
     enabled: Boolean,
-    listen: (YoutubeTrack) -> Unit,
+    listen: (T) -> Unit,
     dates: YoutubeDates,
     actions: @Composable RowScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var date by rememberSaveable(track.id, track.published) { mutableStateOf(track.published) }
-    var fetching by remember(track.id) { mutableStateOf(false) }
+    val published = (track as? YoutubeTrack)?.published
+    var date by rememberSaveable(track.key, published) { mutableStateOf(published) }
+    var fetching by remember(track.key) { mutableStateOf(false) }
     // Never generate extra YouTube requests when rendering or scrolling through a list.
-    fun showDate() {
-        if (fetching) return
+    fun more() {
+        if (track is SiteTrack) {
+            context.getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText(track.title, track.page))
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(context,
+                appText(R.string.ui_track_link_copied), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (track !is YoutubeTrack || fetching) return
         fetching = true
         scope.launch {
             try {
@@ -496,11 +529,12 @@ internal fun YoutubeSongRow(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clip(MaterialTheme.shapes.small)
             .combinedClickable(enabled = enabled && !pending, role = Role.Button,
-                onLongClickLabel = appText(R.string.ui_show_publication_date), onLongClick = ::showDate,
+                onLongClickLabel = appText(if (track is SiteTrack) R.string.ui_copy_track_link
+                    else R.string.ui_show_publication_date), onLongClick = ::more,
                 onClickLabel = if (playing) appText(R.string.ui_pause) else appText(R.string.ui_preview)) { listen(track) }
             .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
             MusicCover(46.dp, selected, playing, pending) {
-                GeneratedCover(track.id, Modifier.fillMaxSize())
+                GeneratedCover(track.key, Modifier.fillMaxSize())
                 AsyncImage(track.thumbnail, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
             Spacer(Modifier.width(10.dp))
@@ -510,10 +544,12 @@ internal fun YoutubeSongRow(
                 SongTitle(track.title, fontSize = 14.sp, lineHeight = 18.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                     color = if (selected) colors.primary else colors.onSurface)
-                Text(track.artist, color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp,
+                if (track.artist.isNotBlank()) Text(track.artist, color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val info = listOfNotNull(length, if (fetching) "…" else date).joinToString("  ·  ")
+                val info = (track as? SiteTrack)?.detail
+                    ?: listOfNotNull(length, if (fetching) "…" else date).joinToString("  ·  ")
                 if (info.isNotEmpty()) Text(info, fontSize = 11.sp, lineHeight = 15.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = colors.onSurfaceVariant, modifier = Modifier.semantics {
                         if (date != null) contentDescription =
                             listOfNotNull(length, appText(R.string.ui_published_on_youtube_on, date)).joinToString(", ")

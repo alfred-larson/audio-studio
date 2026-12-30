@@ -163,7 +163,7 @@ class SiteSearchTest {
 
     @Test fun bandcampRejectsAlbumsAndUntrustedLinks() {
         val track = JSONObject("""{
-            "type":"t","id":4294967294,"name":"Notes","band_name":"Band","album_name":"Winter",
+            "type":"t","id":4294967294,"band_id":107,"name":"Notes","band_name":"Band","album_name":"Winter",
             "item_url_path":"https://band.bandcamp.com/track/notes?src=test",
             "img":"https://f4.bcbits.com/img/00003.jpg"
         }""")
@@ -176,6 +176,7 @@ class SiteSearchTest {
         }
         val result = page().tracks.single()
         check(result.id == 4294967294L && result.title == "Notes" && result.detail == "Winter")
+        check(result.extractorSource() == "studio-bc:107:4294967294")
         check(result.page == "https://band.bandcamp.com/track/notes" && result.artwork != null)
         check(page().nextOffset == null)
         track.put("img", "https://cdn.example.org/id")

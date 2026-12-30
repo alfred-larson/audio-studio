@@ -20,8 +20,8 @@ android {
         minSdk = 26
         targetSdk = 35
 
-        versionCode = 638
-        versionName = "6.29"
+        versionCode = 639
+        versionName = "6.29.1"
 
         if (!separateApks) ndk { abiFilters += studioAbis }
 
@@ -104,6 +104,8 @@ android {
 
     packaging {
         jniLibs {
+            // yt-dlp for Android ships the interpreter data as a ZIP with a .so suffix.
+            keepDebugSymbols += "**/libpython.zip.so"
             // Some AARs contain 32-bit libraries even though our audio engine
             // only builds for 64-bit Android. Keep them out of the universal APK.
             excludes += listOf("**/armeabi-v7a/**", "**/x86/**")
@@ -146,6 +148,7 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze:1.5.4")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
     implementation("androidx.media3:media3-datasource:1.6.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

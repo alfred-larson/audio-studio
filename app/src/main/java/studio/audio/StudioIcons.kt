@@ -4,21 +4,18 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.sharp.ArrowBack
-import androidx.compose.material.icons.automirrored.sharp.OpenInNew
 import androidx.compose.material.icons.automirrored.sharp.Undo
 import androidx.compose.material.icons.automirrored.sharp.Redo
 import androidx.compose.material.icons.automirrored.sharp.ArrowForward
@@ -91,7 +88,6 @@ enum class Glyph(val rounded: ImageVector, val outlined: ImageVector, val sharp:
     Refresh(Icons.Rounded.Refresh, Icons.Outlined.Refresh, Icons.Sharp.Refresh),
     FolderOpen(Icons.Rounded.FolderOpen, Icons.Outlined.FolderOpen, Icons.Sharp.FolderOpen),
     Link(Icons.Rounded.Link, Icons.Outlined.Link, Icons.Sharp.Link),
-    OpenInNew(Icons.AutoMirrored.Rounded.OpenInNew, Icons.AutoMirrored.Outlined.OpenInNew, Icons.AutoMirrored.Sharp.OpenInNew),
     Paste(Icons.Rounded.ContentPaste, Icons.Outlined.ContentPaste, Icons.Sharp.ContentPaste),
     QueueMusic(Icons.AutoMirrored.Rounded.QueueMusic, Icons.AutoMirrored.Outlined.QueueMusic, Icons.AutoMirrored.Sharp.QueueMusic),
     AudioFile(Icons.Rounded.AudioFile, Icons.Outlined.AudioFile, Icons.Sharp.AudioFile),

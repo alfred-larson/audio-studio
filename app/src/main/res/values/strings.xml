@@ -907,8 +907,6 @@
     <string name="ui_site_search">"Искать на %1$s"</string>
     <string name="ui_site_timeout">"Сервис не ответил вовремя"</string>
     <string name="ui_site_prompt">"Поиск на %1$s"</string>
-    <string name="ui_open_site_track">"Открыть трек на %1$s"</string>
-    <string name="ui_couldnt_open_site">"Не удалось открыть %1$s"</string>
     <string name="ui_all_sources">"Все источники"</string>
     <string name="ui_copy_track_link">"Скопировать ссылку на трек"</string>
     <string name="ui_track_link_copied">"Ссылка на трек скопирована"</string>

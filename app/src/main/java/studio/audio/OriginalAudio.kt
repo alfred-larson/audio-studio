@@ -24,6 +24,8 @@ internal data class OriginalAudio(val format: ExportFormat, val codec: String, v
                 "alac" -> ExportFormat.ALAC to "ALAC"
                 "mp3" -> ExportFormat.MP3 to "MP3"
                 "flac" -> ExportFormat.FLAC to "FLAC"
+                "pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le" -> ExportFormat.WAV to "PCM"
+                "pcm_s8", "pcm_s16be", "pcm_s24be", "pcm_s32be" -> ExportFormat.AIFF to "PCM"
                 else -> error(localText("Неизвестный аудиокодек. Сохранить исходное качество не удалось.", "Unknown audio codec. Couldn’t save at the original quality.", "Невідомий аудіокодек. Не вдалося зберегти у вихідній якості."))
             }
             return OriginalAudio(format, label, audioKbps(stream.optInt("bit_rate")))

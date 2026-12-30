@@ -80,7 +80,8 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
                 scope.launch {
                     try {
                         network.configure(sites, servers)
-                        if (vm.youtubeSearching) vm.cancelYoutube()
+                        if (vm.youtubeSearching) vm.cancelYoutubeSearch()
+                        vm.clearOnlineDownloadError()
                         if (phones.inSearch != device) phones.toggleSearch()
                         vm.catalog.resetProviders()
                         close()

@@ -6,15 +6,18 @@ import org.json.JSONObject
 import java.io.IOException
 import kotlin.math.abs
 
-data class YoutubeTrack(
+internal data class YoutubeTrack(
     val id: String,
-    val title: String,
-    val artist: String,
-    val duration: Int,
-    val thumbnail: String?,
-    val page: String = "https://www.youtube.com/watch?v=$id",
+    override val title: String,
+    override val artist: String,
+    override val duration: Int,
+    override val thumbnail: String?,
+    override val page: String = "https://www.youtube.com/watch?v=$id",
     val published: String? = null
-)
+) : OnlineTrack {
+    override val site get() = SearchSite.YOUTUBE
+    override val key get() = id
+}
 
 internal sealed interface YoutubePageKey {
     data class Videos(val offset: Int) : YoutubePageKey

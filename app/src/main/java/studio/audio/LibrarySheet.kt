@@ -70,7 +70,7 @@ internal fun LibrarySheet(
     startOnline: Boolean,
     youtubeList: LazyListState,
     libraryList: LazyListState,
-    saveYoutube: (String) -> Unit,
+    saveOnline: (String) -> Unit,
     openLink: (String) -> Unit,
     openTrack: (PlayRequest) -> Unit,
     showTrack: (player: Boolean) -> Unit,
@@ -78,7 +78,7 @@ internal fun LibrarySheet(
 ) {
     var selection by rememberSaveable {
         mutableStateOf(when {
-            startOnline || vm.youtubeDownload != null || vm.youtubeSearching -> MusicTab.FIND
+            startOnline || vm.onlineDownload != null || vm.youtubeSearching -> MusicTab.FIND
             else -> MusicTab.MINE
         })
     }
@@ -157,7 +157,7 @@ internal fun LibrarySheet(
                 MusicTab.MINE -> if (vm.offline.opened) OfflinePanel(vm, play)
                     else LocalMusic(vm, libraryList, openLink, play)
                 MusicTab.FIND, MusicTab.FOR_YOU -> key(tab) {
-                    SearchPanel(vm, youtubeList, saveYoutube, openLink, play,
+                    SearchPanel(vm, youtubeList, saveOnline, openLink, play,
                         discover = tab == MusicTab.FOR_YOU,
                         addMusic = {
                             vm.offline.opened = false

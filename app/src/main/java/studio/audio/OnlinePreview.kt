@@ -14,19 +14,21 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import java.nio.ByteBuffer
 
 @androidx.media3.common.util.UnstableApi
-class YoutubePreview(
+internal class OnlinePreview(
     private val context: Context,
+    private val onPrepared: () -> Unit,
     private val onState: (Boolean) -> Unit,
     private val onError: (String) -> Unit
 ) {
 
     private var player: ExoPlayer? = null
 
-    fun start(stream: YoutubeStream, renewBeforePlayback: (() -> Unit)? = null) {
+    fun start(stream: OnlineStream, renewBeforePlayback: (() -> Unit)? = null) {
         release()
 
         val sourceFactory = DefaultHttpDataSource.Factory()
@@ -36,8 +38,8 @@ class YoutubePreview(
 
         val item = MediaItem.fromUri(stream.url)
 
-        val source = ProgressiveMediaSource.Factory(sourceFactory)
-            .createMediaSource(item)
+        val source = if (stream.hls) HlsMediaSource.Factory(sourceFactory).createMediaSource(item)
+            else ProgressiveMediaSource.Factory(sourceFactory).createMediaSource(item)
 
         val builder = ExoPlayer.Builder(context.applicationContext)
         if (VisualCapture.active) builder.setRenderersFactory(PreviewRenderers(context.applicationContext))
@@ -59,6 +61,10 @@ class YoutubePreview(
             object : Player.Listener {
                 private var started = false
 
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (player === preview && playbackState == Player.STATE_READY) onPrepared()
+                }
+
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying) started = true
                     if (player === preview) onState(isPlaying)
@@ -74,6 +80,7 @@ class YoutubePreview(
                         renewBeforePlayback()
                         return
                     }
+                    release()
                     onError(if (code != null) "Media response code: $code" else appText(R.string.ui_preview_failed))
                 }
             }

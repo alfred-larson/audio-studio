@@ -154,7 +154,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         if (!isChangingConfigurations) {
             vm.uiVisible = false
-            vm.cancelYoutube()
+            vm.cancelYoutubeSearch()
+            vm.cancelOnlineDownload()
             vm.playbackService?.stopIfIdle()
         }
         vm.flushAppearance()
@@ -259,12 +260,18 @@ fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
     val screens = rememberSaveableStateHolder()
     val youtubeList = rememberLazyListState()
     val libraryList = rememberLazyListState()
-    val saveYoutube = rememberLauncherForActivityResult(
+    val saveOnline = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uri = result.data?.data?.takeIf { result.resultCode == android.app.Activity.RESULT_OK }
-        vm.finishYoutubePicker(uri)
-        if (uri != null) libraryVisible = false
+        vm.finishOnlinePicker(uri)
+        if (uri != null) {
+            visitHome = false
+            emptyWorkspace = false
+            customization = false
+            listening = false
+            libraryVisible = false
+        }
     }
     BackHandler(enabled = !customization && !libraryVisible && !vm.playing && !vm.busy && !vm.scanning, onBack = exit)
     BackHandler(enabled = (visitHome || emptyWorkspace && vm.source == null) && !customization && !libraryVisible) {
@@ -298,9 +305,9 @@ fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
                 vm.openLink(url)
                 libraryVisible = false
             },
-            saveYoutube = { name ->
-                vm.openYoutubePicker()
-                vm.pickDocument({ vm.finishYoutubePicker(null) }) { saveYoutube.launch(audioDocument(name)) }
+            saveOnline = { name ->
+                vm.openOnlinePicker()
+                vm.pickDocument({ vm.finishOnlinePicker(null) }) { saveOnline.launch(audioDocument(name)) }
             },
             showTrack = { player ->
                 customization = false
@@ -323,7 +330,7 @@ fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
             navigate = { if (home) studio() else dashboard() },
             onCustomize = { customization = !customization },
             showLibrary = { online ->
-                onlineSearch = online || vm.youtubeDownload != null || vm.youtubeSearching
+                onlineSearch = online || vm.onlineDownload != null || vm.youtubeSearching
                 libraryVisible = true
             },
             save = ::saveAudio
@@ -718,7 +725,7 @@ private fun StudioHeader(
             }
 
             StreamProgress(vm)
-            vm.youtubeDownload?.let { download ->
+            vm.onlineDownload?.let { download ->
                 SongTitle(
                     "${download.label} · ${download.track.title}",
                     modifier = Modifier.fillMaxWidth().clickable(onClick = onOnline)
