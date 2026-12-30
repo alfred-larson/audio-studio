@@ -904,6 +904,14 @@
     <string name="ui_search_runs_on_your_device_only_the">"Search runs on your device. Only the tracks you choose go into My music. You can open individual files and folders without this permission."</string>
     <string name="ui_search_sources">"Search sources"</string>
     <string name="ui_search_your_library_projects_and_mixes_youve">"Search your library, projects and mixes you’ve already opened."</string>
+    <string name="ui_site_search">"Search %1$s"</string>
+    <string name="ui_site_timeout">"Search timed out"</string>
+    <string name="ui_site_prompt">"Search %1$s"</string>
+    <string name="ui_open_site_track">"Open track on %1$s"</string>
+    <string name="ui_couldnt_open_site">"Couldn’t open %1$s"</string>
+    <string name="ui_all_sources">"All sources"</string>
+    <string name="ui_copy_track_link">"Copy track link"</string>
+    <string name="ui_track_link_copied">"Track link copied"</string>
     <string name="ui_search_youtube">"Search YouTube"</string>
     <string name="ui_searching_for_tracks">"Searching for tracks…"</string>
     <string name="ui_second_color">"Second color"</string>

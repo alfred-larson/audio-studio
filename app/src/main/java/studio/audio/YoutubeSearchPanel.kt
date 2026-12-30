@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,9 +82,15 @@ internal fun ColumnScope.SearchPanel(
 
     val query = browser.query
     val submitted = query.submitted != null
+    val mixed = !discover && submitted && network.sites.size > 1
+    var selectedSite by rememberSaveable(query.submitted, network.sites) { mutableStateOf<SearchSite?>(null) }
+    val focused = selectedSite?.takeIf { mixed && it in network.sites }
+    val overview = mixed && focused == null
+    val resultList = if (focused == null) list else key(focused) { rememberLazyListState() }
+    val youtubeVisible = focused == null || focused == SearchSite.YOUTUBE
     val local = if (discover) null else catalogMatches(vm, query.text)
     val matches = local?.items.orEmpty()
-    val results = if (!discover && vm.currentYoutubeSearch) vm.youtubeResults else emptyList()
+    val results = if (!discover && youtubeVisible && vm.currentYoutubeSearch) vm.youtubeResults else emptyList()
     var expanded by rememberSaveable(query.term) { mutableStateOf(false) }
     val shown = if (expanded) matches else matches.take(if (submitted) 3 else 6)
     val colors = MaterialTheme.colorScheme
@@ -136,6 +144,7 @@ internal fun ColumnScope.SearchPanel(
 
         keyboard?.hide()
         stopPreview()
+        selectedSite = null
         list.requestScrollToItem(0)
         if (browser.submit()) vm.searchYoutube()
     }
@@ -201,8 +210,12 @@ internal fun ColumnScope.SearchPanel(
         }
     }
 
-    val placeholder = if (network.youtube && network.privateCount == 0) appText(R.string.ui_youtube_search_panel_search_youtube)
-        else appText(R.string.ui_track_or_artist)
+    val site = network.onlySite
+    val placeholder = when (site) {
+        null -> appText(R.string.ui_track_or_artist)
+        SearchSite.YOUTUBE -> appText(R.string.ui_youtube_search_panel_search_youtube)
+        else -> appText(R.string.ui_site_prompt, site.label)
+    }
     if (!discover) {
         LibraryQuery(query.text, ::edit, placeholder, filters = {
             stopPreview()
@@ -211,7 +224,8 @@ internal fun ColumnScope.SearchPanel(
             submit = if (network.remoteEnabled && !busy) ::search else null)
         Spacer(Modifier.height(8.dp))
     }
-    if (busy || preparing != null) {
+    val separateStatus = !mixed || focused == SearchSite.YOUTUBE
+    if (download != null || (searching && separateStatus) || preparing != null) {
         val percent = download?.percent
         if (percent == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
@@ -234,7 +248,8 @@ internal fun ColumnScope.SearchPanel(
                 Text(appText(R.string.ui_cancel))
             }
         }
-    } else if (status.isNotBlank() && (results.isEmpty() || previewStatus != null || downloadError != null || vm.youtubeSearchFailed)) {
+    } else if (status.isNotBlank() && (previewStatus != null || downloadError != null ||
+            (separateStatus && (results.isEmpty() || vm.youtubeSearchFailed)))) {
         Text(
             text = status,
             maxLines = 4,
@@ -288,27 +303,42 @@ internal fun ColumnScope.SearchPanel(
         return
     }
 
-    Spacer(Modifier.height(10.dp))
+    fun focusSite(next: SearchSite?) {
+        stopPreview()
+        keyboard?.hide()
+        selectedSite = next
+    }
 
-    val nearEnd by remember(list, results) {
+    if (focused != null) {
+        BackHandler(enabled = !options && link == null) { focusSite(null) }
+        TextButton(onClick = { focusSite(null) }) {
+            StudioIcon(Glyph.Back, null, Modifier.size(19.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(appText(R.string.ui_all_sources))
+        }
+    } else Spacer(Modifier.height(10.dp))
+
+    val nearEnd by remember(resultList, results) {
         val tail = results.takeLast(4).map { "video/" + it.id }.toSet()
         derivedStateOf {
-            list.layoutInfo.visibleItemsInfo.any { it.key in tail }
+            resultList.layoutInfo.visibleItemsInfo.any { it.key in tail }
         }
     }
-    val canPage = vm.canPageYoutube && !busy
-    LaunchedEffect(canPage, results.size, vm.youtubePageError) {
+    val canPage = youtubeVisible && !overview && vm.canPageYoutube && !busy
+    LaunchedEffect(canPage, resultList, results.size, vm.youtubePageError) {
         if (!canPage || vm.youtubePageError) return@LaunchedEffect
         snapshotFlow { nearEnd }.first { it }
         vm.loadMoreYoutube()
     }
+    val attempts = network.siteResults.filter { submitted && (focused == null || focused == it.site) }
+    if (!overview) for (attempt in attempts) key(attempt) { SitePaging(attempt, resultList) }
 
     fun playMatch(request: PlayRequest) {
         stopPreview()
         keyboard?.hide()
         play(request)
     }
-    LazyColumn(state = list, modifier = Modifier.weight(1f).clipToBounds(),
+    LazyColumn(state = resultList, modifier = Modifier.weight(1f).clipToBounds(),
         contentPadding = PaddingValues(bottom = 16.dp)) {
         if (query.term.isEmpty()) {
             val shelf = vm.music
@@ -329,18 +359,19 @@ internal fun ColumnScope.SearchPanel(
         } else if (!submitted && network.remoteEnabled) {
             item("submit") {
                 TextButton(onClick = ::search, enabled = !busy && query.canSubmit) {
-                    StudioIcon(if (network.youtube && network.privateCount == 0) Glyph.Video else Glyph.Search, null)
+                    StudioIcon(site?.icon ?: Glyph.Search, null)
                     Spacer(Modifier.width(10.dp))
                     Text(when {
-                        network.youtube && network.privateCount == 0 -> appText(R.string.ui_search_youtube)
-                        network.youtube -> appText(R.string.ui_search_everywhere)
+                        site == SearchSite.YOUTUBE -> appText(R.string.ui_search_youtube)
+                        site != null -> appText(R.string.ui_site_search, site.label)
+                        network.sites.isNotEmpty() -> appText(R.string.ui_search_everywhere)
                         else -> appText(R.string.ui_search_my_servers)
                     })
                 }
             }
         }
 
-        if (matches.isNotEmpty()) {
+        if (focused == null && matches.isNotEmpty()) {
             item("local") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (local?.approximate == true) appText(R.string.ui_similar_tracks) else appText(R.string.ui_my_music),
@@ -359,7 +390,7 @@ internal fun ColumnScope.SearchPanel(
         } else if (local != null && !network.remoteEnabled) {
             item("none") { Text(appText(R.string.ui_no_matches_in_my_music), color = colors.onSurfaceVariant) }
         }
-        if (submitted) {
+        if (submitted && focused == null) {
             items(network.results, key = { "server/" + it.source.kind.name }) { attempt ->
                 ServerMatchGroup(vm, attempt, ::playMatch)
             }
@@ -370,11 +401,22 @@ internal fun ColumnScope.SearchPanel(
                 }
             }
         }
-        if (results.isNotEmpty()) item("video") {
-            Text(if (vm.youtubeMusicSearch) "YouTube Music" else "YouTube", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(vertical = 6.dp))
+        if (results.isNotEmpty() || (overview && network.youtube)) item("video") {
+            val more = overview && (results.size > SITE_PREVIEW_COUNT || vm.canPageYoutube)
+            Column {
+                SiteTitle(if (vm.youtubeMusicSearch) "YouTube Music" else "YouTube",
+                    if (more) ({ focusSite(SearchSite.YOUTUBE) }) else null)
+                if (overview && searching) {
+                    SiteProgress(vm::cancelYoutube)
+                } else if (overview && results.isEmpty()) {
+                    val retry = !busy && (vm.youtubeSearchFailed || vm.youtubeStatus.isEmpty())
+                    SiteNotice(vm.youtubeStatus.ifEmpty { appText(R.string.ui_operation_canceled) },
+                        vm.youtubeSearchFailed, if (retry) vm::searchYoutube else null)
+                }
+            }
         }
-        items(items = results, key = { "video/" + it.id }, contentType = { "youtube-result" }) { track ->
+        items(items = if (overview) results.take(SITE_PREVIEW_COUNT) else results,
+            key = { "video/" + it.id }, contentType = { "youtube-result" }) { track ->
             YoutubeSongRow(track, active == track.id, active == track.id && vm.previewPlaying,
                 preparing == track.id, !busy, ::listen, vm.youtube.dates) {
                 if (preparing == track.id) {
@@ -414,6 +456,9 @@ internal fun ColumnScope.SearchPanel(
                     }
                 }
             }
+        }
+        for (attempt in attempts) {
+            siteGroup(attempt, overview, ::focusSite, ::stopPreview)
         }
     }
 }

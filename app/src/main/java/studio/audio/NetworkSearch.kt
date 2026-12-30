@@ -13,22 +13,29 @@ internal class NetworkSearch(
     private val scope: CoroutineScope,
     private val vault: LinkVault,
     private val preferences: SharedPreferences,
-    client: CatalogClient
+    client: CatalogClient,
+    soundCloud: suspend (String, Int) -> SitePage
 ) {
     private val lookup = ServerLookup(scope, client::browse, ::catalogError)
+    private val catalogs = SiteLookup(scope, soundCloud)
+    val siteResults get() = catalogs.attempts
     private var reading: Job? = null
     private var waiting: String? = null
     var sources by mutableStateOf<List<SearchAccess>?>(null)
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var youtube by mutableStateOf(preferences.getBoolean("search_youtube", true))
+    var sites by mutableStateOf(SearchSite.entries.filter {
+        preferences.getBoolean(it.preference, it == SearchSite.YOUTUBE)
+    }.toSet())
         private set
+    val youtube get() = SearchSite.YOUTUBE in sites
     var results by mutableStateOf(emptyList<ServerLookup.Attempt>())
         private set
 
     val privateCount get() = sources.orEmpty().count { it.enabled }
-    val remoteEnabled get() = youtube || privateCount > 0
+    val remoteEnabled get() = sites.isNotEmpty() || privateCount > 0
+    val onlySite get() = sites.singleOrNull()?.takeIf { privateCount == 0 }
     /** Local read only. It never submits the name being typed. */
     fun prepare() {
         if (reading?.isActive == true || sources != null) return
@@ -49,6 +56,7 @@ internal class NetworkSearch(
     }
 
     fun clear() {
+        catalogs.clear()
         lookup.clear()
         waiting = null
         results = emptyList()
@@ -61,20 +69,23 @@ internal class NetworkSearch(
         error = null
     }
 
-    suspend fun configure(includeYoutube: Boolean, enabled: Set<ServerKind>) {
+    suspend fun configure(selected: Set<SearchSite>, enabled: Set<ServerKind>) {
         val old = sources.orEmpty()
         if (enabled != old.filter { it.enabled }.map { it.kind }.toSet()) {
             vault.searchSettings(old, enabled)
         }
         // Turning a source on does not send an old search to the new host.
         clear()
-        youtube = includeYoutube
-        preferences.edit().putBoolean("search_youtube", youtube).apply()
+        sites = selected.toSet()
+        val edit = preferences.edit()
+        SearchSite.entries.forEach { edit.putBoolean(it.preference, it in sites) }
+        edit.apply()
         if (sources === old) sources = old.map { SearchAccess(it.target, it.kind in enabled) }
     }
 
     fun submit(term: String) {
         clear()
+        catalogs.submit(term, sites)
         val list = sources
         if (list == null) {
             waiting = term

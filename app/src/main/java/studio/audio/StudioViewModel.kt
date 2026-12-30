@@ -69,7 +69,9 @@ class StudioViewModel(private val application: Application) {
     private val sessionStore = SessionStore(application)
     private val library = MusicLibrary(application)
     private val links = LinkVault(application)
-    internal val catalog = CatalogBrowser(viewModelScope, links, preferences)
+    internal val catalog = CatalogBrowser(viewModelScope, links, preferences) { term, offset ->
+        youtube.searchSoundCloud(term, offset)
+    }
     internal val server = ServerBrowser(viewModelScope, links, catalog.client, catalog.network::invalidate)
     internal val jelly = ServerBrowser(viewModelScope, links, catalog.client, catalog.network::invalidate, jellyfin = true)
 
@@ -1460,7 +1462,7 @@ class StudioViewModel(private val application: Application) {
 
     fun searchYoutube() {
         val query = youtubeQuery.trim()
-        if (query.isBlank() || youtubeSearching || youtubeDownload != null) return
+        if (!catalog.network.youtube || query.isBlank() || youtubeSearching || youtubeDownload != null) return
         if (youtubeSearchTerm != query) {
             youtubeResults = emptyList()
             youtubeNext = null

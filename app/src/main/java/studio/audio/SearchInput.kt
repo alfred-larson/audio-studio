@@ -4,7 +4,7 @@ package studio.audio
 internal data class SearchInput(val text: String = "", val submitted: String? = null) {
     val term get() = text.trim()
     val address get() = "://" in text || term.startsWith("www.", true)
-    val canSubmit get() = term.isNotBlank() && !address
+    val canSubmit get() = term.isNotBlank() && !address && term.none(Char::isISOControl)
 
     fun edit(value: String): SearchInput {
         val next = value.take(180)

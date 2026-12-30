@@ -1,28 +1,19 @@
 package studio.audio
 
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 internal class DiscoveryHttpError(val code: Int, val retrySeconds: Long? = null) : IOException("YouTube Music HTTP $code")
 
 /** Public catalog metadata only. No account, cookies, audio, recommendations history or file paths. */
 internal class YoutubeMusicMetadata(
-    private val http: OkHttpClient = OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(9, TimeUnit.SECONDS).callTimeout(13,TimeUnit.SECONDS)
-        .followRedirects(false).followSslRedirects(false).build()
+    private val http: OkHttpClient = catalogHttp()
 ) {
     private val type = "application/json; charset=utf-8".toMediaType()
     private val configPath = "watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType"
@@ -48,27 +39,7 @@ internal class YoutubeMusicMetadata(
             .header("User-Agent","Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36")
             .header("Origin",site).header("Referer","$site/").header("Accept-Language","en-US,en;q=0.9")
             .post(data.toString().toRequestBody(type)).build()
-        return suspendCancellableCoroutine { continuation ->
-            val call=http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) { continuation.resumeWithException(e) }
-                override fun onResponse(call: Call, response: Response) {
-                    val parsed=try {
-                        response.use {
-                            if (!it.isSuccessful) throw DiscoveryHttpError(it.code, it.header("Retry-After")?.toLongOrNull())
-                            val body=it.body ?: throw IOException("Empty response")
-                            if(body.source().request(512*1024L+1)) throw IOException("Metadata too large")
-                            JSONObject(body.string())
-                        }
-                    } catch(e:Exception) {
-                        continuation.resumeWithException(e)
-                        return
-                    }
-                    continuation.resume(parsed)
-                }
-            })
-        }
+        return http.catalogJson(request) { DiscoveryHttpError(it.code, it.header("Retry-After")?.toLongOrNull()) }
     }
 
     suspend fun find(song:TasteSong): TasteSong? {

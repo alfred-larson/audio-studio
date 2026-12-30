@@ -6,9 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 
 internal class CatalogBrowser(
     scope: CoroutineScope, links: LinkVault, preferences: SharedPreferences,
-    val client: CatalogClient = CatalogClient()
+    val client: CatalogClient = CatalogClient(),
+    soundCloud: suspend (String, Int) -> SitePage
 ) {
-    val network = NetworkSearch(scope, links, preferences, client)
+    val network = NetworkSearch(scope, links, preferences, client, soundCloud)
     var query by mutableStateOf(SearchInput())
         private set
 

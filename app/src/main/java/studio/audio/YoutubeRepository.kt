@@ -137,6 +137,39 @@ class YoutubeRepository(private val context: Context) {
         return videoPage(JSONObject(response.out), offset, end - offset)
     }
 
+    // Load the bundled thumbnail-only search plugin exclusively on scsearch
+    // requests. YouTube and the normal SoundCloud extractor stay untouched.
+    private suspend fun searchPlugins(): File = initMutex.withLock {
+        val root = File(context.noBackupFilesDir, "search-plugins")
+        val module = File(root, "studio/yt_dlp_plugins/extractor/studio_sc.py")
+        val code = context.resources.openRawResource(R.raw.studio_sc).use { it.readBytes() }
+        if (module.length() != code.size.toLong() || !module.readBytes().contentEquals(code)) {
+            val directory = checkNotNull(module.parentFile)
+            check(directory.mkdirs() || directory.isDirectory)
+            val temp = File(directory, "studio_sc.tmp")
+            temp.writeBytes(code)
+            check(temp.renameTo(module))
+        }
+        root
+    }
+
+    internal suspend fun searchSoundCloud(query: String, offset: Int): SitePage = withContext(Dispatchers.IO) {
+        initialize()
+        val plugins = searchPlugins()
+        val end = offset + SOUNDCLOUD_PAGE_SIZE
+        val request = request("scsearch$end:$query").apply {
+            addOption("--no-plugin-dirs")
+            addOption("--plugin-dirs", plugins.absolutePath)
+            addOption("--playlist-items", "${offset + 1}:$end")
+            addOption("--flat-playlist")
+            addOption("--skip-download")
+            addOption("--dump-single-json")
+        }
+        val result = execute(request)
+        currentCoroutineContext().ensureActive()
+        soundCloudPage(JSONObject(result.out), offset)
+    }
+
     suspend fun stream(track: YoutubeTrack): YoutubeStream = withContext(Dispatchers.IO) {
         val response = awaitYoutube {
             audioRequest(track) {

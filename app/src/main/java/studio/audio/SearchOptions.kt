@@ -2,12 +2,14 @@ package studio.audio
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -21,7 +23,7 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var device by remember { mutableStateOf(phones.inSearch) }
-    var youtube by remember { mutableStateOf(network.youtube) }
+    var sites by remember { mutableStateOf(network.sites) }
     var servers by remember(accounts) {
         mutableStateOf(accounts.orEmpty().filter { it.enabled }.map { it.kind }.toSet())
     }
@@ -33,15 +35,13 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
         title = { Text(appText(R.string.ui_where_to_search)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                Text(appText(R.string.ui_as_you_type), color = colors.primary, style = MaterialTheme.typography.titleSmall)
-                Text(appText(R.string.ui_search_your_library_projects_and_mixes_youve), style = MaterialTheme.typography.bodyMedium)
-                ToggleRow(appText(R.string.ui_device_music), device, Glyph.Library) { device = it }
-                Text(appText(R.string.ui_requires_audio_access_turning_this_on_wont),
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                HorizontalDivider(Modifier.padding(vertical = 14.dp))
                 Text(appText(R.string.ui_when_you_tap_search), color = colors.primary, style = MaterialTheme.typography.titleSmall)
                 Text(appText(R.string.ui_only_the_sources_you_select_receive_your), style = MaterialTheme.typography.bodyMedium)
-                ToggleRow("YouTube", youtube, Glyph.Video) { youtube = it }
+                for (site in SearchSite.entries) {
+                    SourceCheck(site.label, site in sites, site.icon) { enabled ->
+                        sites = if (enabled) sites + site else sites - site
+                    }
+                }
                 when {
                     network.error != null -> {
                         Text(network.error.orEmpty(), color = colors.error)
@@ -54,7 +54,7 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
                         color = colors.onSurfaceVariant)
                     else -> for (account in accounts) {
                         val kind = account.kind
-                        ToggleRow(kind.label, kind in servers, Glyph.Cloud) { enabled ->
+                        SourceCheck(kind.label, kind in servers, Glyph.Cloud) { enabled ->
                             servers = if (enabled) servers + kind else servers - kind
                         }
                         Text(account.target.host, color = colors.onSurfaceVariant,
@@ -62,6 +62,12 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
                     }
                 }
                 error?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+                HorizontalDivider(Modifier.padding(vertical = 14.dp))
+                Text(appText(R.string.ui_as_you_type), color = colors.primary, style = MaterialTheme.typography.titleSmall)
+                Text(appText(R.string.ui_search_your_library_projects_and_mixes_youve), style = MaterialTheme.typography.bodyMedium)
+                ToggleRow(appText(R.string.ui_device_music), device, Glyph.Library) { device = it }
+                Text(appText(R.string.ui_requires_audio_access_turning_this_on_wont),
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider(Modifier.padding(vertical = 14.dp))
                 Text(appText(R.string.ui_open_a_source), color = colors.primary, style = MaterialTheme.typography.titleSmall)
                 CatalogSources(vm, vm.catalog.query.text, close)
@@ -73,7 +79,8 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
                 error = null
                 scope.launch {
                     try {
-                        network.configure(youtube, servers)
+                        network.configure(sites, servers)
+                        if (vm.youtubeSearching) vm.cancelYoutube()
                         if (phones.inSearch != device) phones.toggleSearch()
                         vm.catalog.resetProviders()
                         close()
@@ -86,6 +93,22 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = close, enabled = !busy) { Text(appText(R.string.ui_cancel)) } }
     )
+}
+
+internal val SearchSite.icon get() = when (this) {
+    SearchSite.YOUTUBE -> Glyph.Video
+    SearchSite.SOUNDCLOUD -> Glyph.Waves
+    SearchSite.BANDCAMP -> Glyph.Album
+}
+
+@Composable
+private fun SourceCheck(name: String, checked: Boolean, glyph: Glyph, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = change)
+        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        SectionIcon(glyph)
+        Text(name, Modifier.weight(1f), fontSize = 14.sp)
+        Checkbox(checked, onCheckedChange = null, modifier = Modifier.padding(horizontal = 14.dp))
+    }
 }
 
 @Composable

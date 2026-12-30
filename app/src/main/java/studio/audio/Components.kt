@@ -93,7 +93,7 @@ fun SectionTitle(title: String, subtitle: String? = null, icon: Glyph? = null) {
 }
 
 @Composable
-private fun SectionIcon(icon: Glyph) {
+internal fun SectionIcon(icon: Glyph) {
     StudioIcon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
     Spacer(Modifier.width(12.dp))
 }
