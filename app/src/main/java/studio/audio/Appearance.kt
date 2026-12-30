@@ -143,7 +143,7 @@ data class Appearance(
     val glassTint: Int = 52,
     val glassRimWidth: Int = 34,
     val panelBlur: Int = 0,
-    val panelTilt: Boolean = true,
+    val panelTilt: Boolean = false,
     val parallax: Int = 35
 ) {
     val palette get() = if (dark) night else day
@@ -341,7 +341,9 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             glassTint = number("glass_tint", a.glassTint, 0..100),
             glassRimWidth = number("glass_rim_width", a.glassRimWidth, 8..164),
             panelBlur = number("panel_blur", if (lavender) preset.panelBlur else 0, 0..100),
-            panelTilt = prefs.getBoolean("look_panel_tilt", a.panelTilt),
+            // 6.30.1 wrote its on-by-default value even on unrelated edits.
+            // Only a new explicit opt-in should start the motion sensor.
+            panelTilt = prefs.getBoolean("look_panel_tilt_opt_in", false),
             parallax = number("parallax", a.parallax, 0..100)
         )
         if (revision >= 627 || loaded.palette.look != StudioLook.LAVENDER) return loaded
@@ -412,7 +414,7 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             putInt("look_glass_rim_width", a.glassRimWidth)
             putInt("look_panel_blur", a.panelBlur)
             putInt("look_parallax", a.parallax)
-            putBoolean("look_panel_tilt", a.panelTilt)
+            putBoolean("look_panel_tilt_opt_in", a.panelTilt)
             putBoolean("winter_snow", a.particles)
             putString("look_particle_style", a.particleStyle.name)
             putInt("look_density", a.particleDensity)

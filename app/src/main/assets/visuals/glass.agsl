@@ -6,8 +6,6 @@ uniform float4 layoutDp;  // view width, height, corner radius (dp), panel count
 uniform float2 pixels;    // pixels per dp
 uniform float4 panels[16];
 uniform float2 clips[16];
-uniform float4 lean;     // translation and perspective in dp
-uniform float3 unrotate; // inverse linear part of PanelPose
 uniform float4 optics;    // refraction, dispersion, highlight strength, edge width
 uniform float masked;     // composite only the panel interiors over the sharp scene
 
@@ -18,29 +16,18 @@ float3 rgb(float2 coord) {
 half4 main(float2 point) {
     float2 coord = point / pixels;
     float4 pane = float4(0.);
-    float2 p = float2(0.);
     // Constant indexing keeps this portable to GPUs without dynamic loops.
     for (int i = 0; i < 16; ++i) {
         if (float(i) < layoutDp.w && pane.z == 0. &&
             coord.y >= clips[i].x && coord.y < clips[i].y &&
-            abs(coord.x - panels[i].x) <= panels[i].z + 12. &&
-            abs(coord.y - panels[i].y) <= panels[i].w + 12.) {
-            float2 halfSize = panels[i].zw;
-            float2 local = coord - panels[i].xy;
-            if (2. * halfSize.x < layoutDp.x - .1) {
-                local -= lean.xy;
-                float extent = max(1., max(halfSize.x, halfSize.y) / 190.);
-                local = float2(dot(local, unrotate.xy), local.y * unrotate.z);
-                local /= 1. - dot(local, lean.zw) / (extent * extent);
-            }
-            if (abs(local.x) <= halfSize.x && abs(local.y) <= halfSize.y) {
-                pane = panels[i];
-                p = local;
-            }
+            abs(coord.x - panels[i].x) <= panels[i].z &&
+            abs(coord.y - panels[i].y) <= panels[i].w) {
+            pane = panels[i];
         }
     }
     if (pane.z <= 0.) return masked > 0. ? half4(0.) : scene.eval(point);
     float2 center = pane.xy;
+    float2 p = coord - center;
     float2 h = pane.zw;
     float halfMin = min(h.x, h.y);
     float width = max(.01, min(optics.w, halfMin * .96));

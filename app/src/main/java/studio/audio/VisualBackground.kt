@@ -141,7 +141,10 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
     })
     // Keep HDR on its 10-bit surface. With glass on modern SDR screens, the
     // scene is sampled inside the same display list as the Compose overlay.
-    val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.panelEffects && hdr.isEmpty() && !lensFailed
+    // Tilt changes at sensor frequency. Let the GL renderer consume a
+    // single pose per frame instead of rebuilding a RenderEffect per update.
+    val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.panelEffects &&
+        !appearance.tiltActive && hdr.isEmpty() && !lensFailed
     val palette = appearance.palette
     val tint = when {
         !animated -> 1f
@@ -222,6 +225,13 @@ private class BackgroundSurface(
     private var scaleLimit = 100
     private var streak = 0
     private var boundsPending = false
+    private val poseChanged: () -> Unit = {
+        if (texture == null && appearance.panelEffects &&
+            !appearance.visuals.enabled && !appearance.sceneParticles) {
+            // Animated scenes already sample the latest pose at vsync.
+            renderer?.redraw()
+        }
+    }
     private val boundsChanged: () -> Unit = {
         if (texture != null) {
             // The overlay can move 120 times a second even on a static scene.
@@ -283,7 +293,7 @@ private class BackgroundSurface(
         if (needsLens && Build.VERSION.SDK_INT >= 33 && !disposed) {
             needsLens = false
             try {
-                lens?.apply(this, panes.publish(), appearance, panes.pose)
+                lens?.apply(this, panes.publish(), appearance)
             } catch (error: Exception) {
                 rejectLens(error)
             }
@@ -410,6 +420,7 @@ private class BackgroundSurface(
         ).also {
             renderer = it
             panes.onBoundsChanged = boundsChanged
+            panes.onPoseChanged = poseChanged
             if (texture == null) panes.publish()
         }
         worker.resize(width, height, this.width.coerceAtLeast(1) / resources.displayMetrics.density, scalePercent)
@@ -428,6 +439,7 @@ private class BackgroundSurface(
         val old = renderer
         renderer = null
         if (panes.onBoundsChanged === boundsChanged) panes.onBoundsChanged = null
+        if (panes.onPoseChanged === poseChanged) panes.onPoseChanged = null
         old?.stop()
         suppliedSurface?.release()
         suppliedSurface = null

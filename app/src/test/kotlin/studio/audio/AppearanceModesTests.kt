@@ -5,6 +5,19 @@ import java.lang.reflect.Proxy
 import org.junit.Test
 
 class AppearanceModesTests {
+    @Test fun panelMotionRequiresExplicitOptInEvenAfterUpgradingFrom631() {
+        val bank = preferences()
+        val store = AppearanceStore(bank)
+        check(!Appearance.defaults().tiltActive && !store.load().tiltActive)
+        bank.edit().putBoolean("look_panel_tilt", true).putInt("look_parallax", 69).apply()
+        val migrated = store.load()
+        check(!migrated.tiltActive && migrated.parallax == 69)
+        store.save(migrated.copy(panelTilt = true))
+        check(store.load().tiltActive && store.load().parallax == 69)
+        store.save(store.load().copy(panelTilt = false))
+        check(!store.load().tiltActive)
+    }
+
     @Test fun panelTiltSwitchPreservesStrengthAcrossThemesAndRestarts() {
         val store = AppearanceStore(preferences())
         val off = Appearance.defaults().copy(panelTilt = false, parallax = 61)

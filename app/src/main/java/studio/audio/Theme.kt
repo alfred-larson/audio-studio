@@ -180,13 +180,14 @@ internal class GlassPanes {
         private set
     var onBoundsChanged: (() -> Unit)? = null
     @Volatile var particles: ParticlePhysics? = null
+    var onPoseChanged: (() -> Unit)? = null
     var pose by mutableStateOf(PanelPose.Flat)
         private set
 
     fun move(next: PanelPose) {
         if (pose === next) return
         pose = next
-        onBoundsChanged?.invoke()
+        onPoseChanged?.invoke()
     }
 
     fun update(key: Any, rect: Rect?, width: Float = 0f, height: Float = 0f, top: Float = 0f, bottom: Float = height) {

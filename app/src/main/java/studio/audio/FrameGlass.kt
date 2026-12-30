@@ -22,7 +22,7 @@ internal class FrameGlass(assets: AssetManager) {
     private var radius = 0f
     private var blurred: RenderEffect? = null
 
-    fun apply(view: View, bounds: FloatArray, style: Appearance, pose: PanelPose) {
+    fun apply(view: View, bounds: FloatArray, style: Appearance) {
         if (bounds.size < 8 || bounds[0] <= 0f || bounds[1] <= 0f || view.width <= 0 || view.height <= 0) {
             view.setRenderEffect(null)
             return
@@ -34,8 +34,6 @@ internal class FrameGlass(assets: AssetManager) {
         shader.setFloatUniform("pixels", view.width / bounds[0], view.height / bounds[1])
         shader.setFloatUniform("panels", panels)
         shader.setFloatUniform("clips", clips)
-        shader.setFloatUniform("lean", pose.shiftX, pose.shiftY, pose.px, pose.py)
-        shader.setFloatUniform("unrotate", pose.inverseX, pose.inverseXY, pose.inverseY)
         if (style.liquidGlass) shader.setFloatUniform("optics", style.glassDepth * .01f,
             style.glassDispersion * .01f, style.glassHighlights * .0038f, style.glassRimWidth.toFloat())
         else shader.setFloatUniform("optics", 0f, 0f, 0f, 0f)
