@@ -139,12 +139,12 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
             else -> failed = true
         }
     })
-    // Keep HDR on its 10-bit surface. With glass on modern SDR screens, the
-    // scene is sampled inside the same display list as the Compose overlay.
-    // Tilt changes at sensor frequency. Let the GL renderer consume a
-    // single pose per frame instead of rebuilding a RenderEffect per update.
+    // A static, sharp backdrop can share the UI display list. All moving
+    // scenes and soft panels stay on the separate GL thread instead.
     val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.panelEffects &&
-        !appearance.tiltActive && hdr.isEmpty() && !lensFailed
+        !appearance.tiltActive && appearance.panelBlur == 0 && !v.enabled &&
+        !appearance.sceneParticles && selected?.kind != BackdropKind.VIDEO &&
+        hdr.isEmpty() && !lensFailed
     val palette = appearance.palette
     val tint = when {
         !animated -> 1f
@@ -242,14 +242,8 @@ private class BackgroundSurface(
             }
         } else if (!boundsPending) {
             boundsPending = true
-            // Publish all panel positions from this layout pass together.
-            post {
-                boundsPending = false
-                if (!disposed) {
-                    panes.publish()
-                    renderer?.layoutChanged()
-                }
-            }
+            // Publish during this draw so all visible cards move together.
+            invalidate()
         }
     }
 
@@ -290,6 +284,11 @@ private class BackgroundSurface(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (boundsPending && !disposed) {
+            boundsPending = false
+            panes.publish()
+            if (!appearance.visuals.enabled && !appearance.sceneParticles) renderer?.redraw()
+        }
         if (needsLens && Build.VERSION.SDK_INT >= 33 && !disposed) {
             needsLens = false
             try {
@@ -496,6 +495,7 @@ private class BackgroundRenderer(
     private val fluids = mutableMapOf<VisualVersion, FluidMetal>()
     private var fluidUnavailable = false
     private var lens: GlProgram? = null
+    private var blur: PanelBlur? = null
     private var particles: GlProgram? = null
     private val sprites = FloatArray(95 * 4)
     private val lensUniforms = IntArray(8)
@@ -511,23 +511,14 @@ private class BackgroundRenderer(
     @Volatile private var stopped = false
 
     private var renderedBounds: FloatArray? = null
-    private var renderedPose: PanelPose? = null
-    private val renderLayout = Runnable {
-        if (!stopped && appearance.panelEffects && window != EGL14.EGL_NO_SURFACE &&
-            (renderedBounds !== panes.bounds || renderedPose !== panes.pose)) {
-            if (scheduled) Choreographer.getInstance().removeFrameCallback(this)
-            next = 0L
-            doFrame(System.nanoTime())
-        }
-    }
-
-    fun layoutChanged() {
-        handler.removeCallbacks(renderLayout)
-        handler.post(renderLayout)
-    }
+    // Geometry changes must not submit another buffer between two vsyncs.
+    // The animation loop consumes the latest layout directly. A static
+    // backdrop only needs to wake once, even during a burst of updates.
+    private val requestFrame = Runnable { scheduleFrame() }
 
     fun redraw() {
-        handler.post { scheduleFrame() }
+        handler.removeCallbacks(requestFrame)
+        handler.post(requestFrame)
     }
 
     private fun scheduleFrame(delayMs: Long = 0) {
@@ -624,9 +615,11 @@ private class BackgroundRenderer(
         val options = a.visuals
         val animated = options.enabled || a.sceneParticles
         try {
-            if (!animated || now + 400_000L >= next) {
+            val bounds = panes.bounds
+            val layoutChanged = bakeGlass && a.panelEffects && renderedBounds !== bounds
+            if (!animated || layoutChanged || now + 400_000L >= next) {
                 val interval = 1_000_000_000L / options.fps
-                next = (if (now - next > interval * 2) now else next) + interval
+                next = (if (layoutChanged || now - next > interval * 2) now else next) + interval
                 val dt = if (previous == 0L) 0f else ((now - previous) * 1e-9f).coerceIn(0f, .067f)
                 previous = now
                 if (options.enabled && options.response > 0 && NativeAudio.readVisuals(input)) {
@@ -669,7 +662,6 @@ private class BackgroundRenderer(
                         fluids[current.version]?.advance(dt, speed, audio)
                     }
                 }
-                val bounds = panes.bounds
                 renderedBounds = bounds
                 val glass = bakeGlass && a.panelEffects && bounds.size >= 8 && bounds[0] > 0f && bounds[1] > 0f
                 val scaled = width != outputWidth || height != outputHeight
@@ -764,6 +756,8 @@ private class BackgroundRenderer(
     private fun source(file: String) = assets.open("visuals/$file").bufferedReader().use { it.readText() }
 
     private fun releaseScene() {
+        blur?.close()
+        blur = null
         glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
         glDeleteTextures(1, intArrayOf(texture), 0)
         framebuffer = 0
@@ -831,15 +825,25 @@ private class BackgroundRenderer(
     }
 
     private fun drawGlass(a: Appearance, bounds: FloatArray) {
+        val radius = a.blurDp * minOf(width / bounds[0], height / bounds[1])
+        val filtered = if (radius > 0f) {
+            val filter = blur ?: PanelBlur(source("screen.vert"), source("panel-blur.frag"),
+                transfer != C.COLOR_TRANSFER_SDR).also { blur = it }
+            filter.filter(texture, width, height, radius)
+        } else {
+            blur?.close()
+            blur = null
+            texture
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, outputWidth, outputHeight)
-        val program = lens ?: GlProgram(source("screen.vert"), source("glass.glsl")).also {
+        val program = lens ?: GlProgram(source("glass.vert"), source("glass.glsl")).also {
             lensUniforms[0] = it.getUniformLocation("uLayout")
             lensUniforms[1] = it.getUniformLocation("iResolution")
             lensUniforms[2] = it.getUniformLocation("uOptics")
             lensUniforms[3] = it.getUniformLocation("uPanels[0]")
             lensUniforms[4] = it.getUniformLocation("uClip[0]")
-            lensUniforms[5] = it.getUniformLocation("uBlur")
+            lensUniforms[5] = it.getUniformLocation("uFiltered")
             lensUniforms[6] = it.getUniformLocation("uLean")
             lensUniforms[7] = it.getUniformLocation("uUnrotate")
             lens = it
@@ -854,19 +858,16 @@ private class BackgroundRenderer(
         glUniform4fv(lensUniforms[3], count, bounds, 2)
         glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
         val pose = panes.pose
-        renderedPose = pose
         glUniform4f(lensUniforms[6], pose.shiftX, pose.shiftY, pose.px, pose.py)
         glUniform3f(lensUniforms[7], pose.inverseX, pose.inverseXY, pose.inverseY)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture)
-        val blurPixels = a.blurDp * minOf(width / bounds[0], height / bounds[1])
-        glUniform1f(lensUniforms[5], blurPixels)
-        if (blurPixels > 0f) {
-            glGenerateMipmap(GL_TEXTURE_2D)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
-        }
-        glDrawArrays(GL_TRIANGLES, 0, 3)
-        if (blurPixels > 0f) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glActiveTexture(GL_TEXTURE1)
+        glBindTexture(GL_TEXTURE_2D, filtered)
+        glUniform1i(lensUniforms[5], 1)
+        glActiveTexture(GL_TEXTURE0)
+        // One untouched backdrop and at most sixteen tightly clipped panes.
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count + 1)
     }
 
     // Units 0–3 belong to the scene and fluid simulation. This texture stays

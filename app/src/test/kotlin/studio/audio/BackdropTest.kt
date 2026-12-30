@@ -6,6 +6,20 @@ import kotlin.math.*
 import kotlin.random.Random
 
 class BackdropTest {
+    @Test fun panelBlurUsesBoundedReductionsForEverySliderPosition() {
+        for (density in listOf(.75f, 1f, 2.625f, 3f, 4f, 6f)) {
+            var previous = 1
+            for (percent in 0..100) {
+                val px = Appearance(panelBlur = percent).blurDp * density
+                val reduction = blurReduction(px)
+                check(reduction in previous..32 && reduction.countOneBits() == 1)
+                if (percent == 0) check(reduction == 1)
+                if (percent == 25 && density >= 2f) check(reduction >= 8)
+                previous = reduction
+            }
+        }
+    }
+
     @Test fun centerCropFillsEachOrientationWithoutDistortion() {
         val crop = FloatArray(2)
         for (src in listOf(.5f, 1f, 16f / 9f, 17f)) for (dst in listOf(.45f, 1f, 2.2f)) {
