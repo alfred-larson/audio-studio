@@ -194,11 +194,9 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
     }
 }
 
-// Keep the existing refracted snow. Sharp glints and pixel art would disappear
-// in an 8 dp blur, so composite them between the optical pass and the controls.
-// Without a lens, the active renderer can draw the entire scene in one pass.
-private val Appearance.sceneParticles get() =
-    particles && (if (panelEffects) particleStyle == ParticleStyle.SNOW else visuals.enabled)
+// A lens must sample the entire scene, including every kind of particle.
+// A Canvas fallback is only needed when there is no active GL scene.
+internal val Appearance.sceneParticles get() = particles && (panelEffects || visuals.enabled)
 
 // Keep the window buffers at the View's size. Only an internal render target
 // changes resolution under load. Text and controls never enter this pass.
@@ -694,6 +692,9 @@ private class BackgroundRenderer(
                 if (firstMediaFrame && drewMedia) {
                     firstMediaFrame = false
                     onMedia(this, true)
+                    // A still image can be uploaded before the SurfaceView
+                    // finishes its first layout. Present once more, then idle.
+                    if (!animated && media?.kind == BackdropKind.PHOTO) scheduleFrame()
                 }
                 if (verifySize > 0) {
                     verifySize--
@@ -800,7 +801,9 @@ private class BackgroundRenderer(
             sprites[i * 4] = p.x
             sprites[i * 4 + 1] = p.y
             sprites[i * 4 + 2] = p.radius / widthDp * (if (p.crystal && physics.style == ParticleStyle.SNOW) -1f else 1f)
-            sprites[i * 4 + 3] = p.alpha
+            sprites[i * 4 + 3] = if (physics.style == ParticleStyle.PIXELS) {
+                PixelStar.frames[p.starFrame] + p.alpha * .5f
+            } else p.alpha
         }
         val dark = a.dark
         val program = particles ?: GlProgram(source("particles.vert"), source("particles.frag")).also { particles = it }
@@ -845,7 +848,7 @@ private class BackgroundRenderer(
             lensUniforms[4] = it.getUniformLocation("uClip[0]")
             lensUniforms[5] = it.getUniformLocation("uFiltered")
             lensUniforms[6] = it.getUniformLocation("uLean")
-            lensUniforms[7] = it.getUniformLocation("uUnrotate")
+            lensUniforms[7] = it.getUniformLocation("uRotation")
             lens = it
         }
         program.use()
@@ -859,7 +862,7 @@ private class BackgroundRenderer(
         glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
         val pose = panes.pose
         glUniform4f(lensUniforms[6], pose.shiftX, pose.shiftY, pose.px, pose.py)
-        glUniform3f(lensUniforms[7], pose.inverseX, pose.inverseXY, pose.inverseY)
+        glUniform3f(lensUniforms[7], pose.xx, pose.yx, pose.yy)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture)
         glActiveTexture(GL_TEXTURE1)

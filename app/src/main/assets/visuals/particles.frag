@@ -3,6 +3,7 @@ precision highp float;
 uniform vec3 uColor;
 uniform highp int uStyle;
 in vec3 sprite;
+flat in highp int starRows;
 out vec4 outColor;
 
 void main() {
@@ -24,13 +25,10 @@ void main() {
         float ray = sqrt(p.x) + sqrt(p.y);
         float flare = 1. - smoothstep(.91, 1.03, ray);
         alpha = max(flare, .42 * exp(-6.5 * d * d));
-    } else if (uStyle == 2) { // A pixel silhouette with subpixel motion
-        float cell = max(.55, r / 9.);
-        vec2 pos = abs(delta);
-        float core = max(pos.x, pos.y) - 3. * cell;
-        float horizontal = max(pos.x - r, pos.y - cell);
-        float vertical = max(pos.x - cell, pos.y - r);
-        alpha = 1. - smoothstep(-.5, .5, min(core, min(horizontal, vertical)));
+    } else if (uStyle == 2) {
+        ivec2 cell = abs(ivec2(floor(gl_PointCoord * 9.)) - ivec2(4));
+        int span = (starRows >> (cell.y * 3)) & 7;
+        alpha = cell.x < span ? 1. : 0.;
     } else if (uStyle == 3) { // Fireflies
         alpha = .78 * (1. - smoothstep(.10, .24, d)) + .44 * exp(-4.7 * d * d);
     } else if (uStyle == 4) { // Bubbles

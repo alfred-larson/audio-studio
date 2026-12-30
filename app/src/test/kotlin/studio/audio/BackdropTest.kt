@@ -56,31 +56,59 @@ class BackdropTest {
         }
     }
 
-    @Test fun whitePixelStarsBreatheWithoutQuantizationOrPositionJumps() {
-        val style = ParticleStyle.PIXELS
-        val field = ParticlePhysics(style, Random(2))
-        check(style.rgb(true) == 0xffffff && style.rgb(false) == 0xffffff)
-        val p = field.particles.first()
-        p.phase = 0f
-        field.advance(0f, 360f, 800f, 1)
-        val samples = ArrayList<Float>()
-        val horizontal = ArrayList<Float>()
-        val vertical = ArrayList<Float>()
-        repeat(900) {
-            val last = p.radius
-            val oldX = p.x
-            field.advance(3f / 120f, 360f, 800f, 1)
-            check(abs(p.radius - last) < .19f)
-            check(abs(p.x - oldX) * 360f < .47f)
-            samples.add(p.radius)
-            horizontal.add(p.x * 360f)
-            vertical.add(p.y * 800f)
+    @Test fun everyParticleModeIsBakedIntoBothLensAndBlur() {
+        for (style in ParticleStyle.entries) {
+            val a = Appearance(visuals = VisualOptions(enabled = false), particleStyle = style, particles = true)
+            check(a.copy(liquidGlass = true).sceneParticles)
+            check(a.copy(panelBlur = 25).sceneParticles)
+            check(!a.copy(panelBlur = 25, particles = false).sceneParticles)
+            check(!a.sceneParticles)
+            check(a.copy(visuals = VisualOptions(enabled = true)).sceneParticles)
         }
-        check(horizontal.max() - horizontal.min() in 33f..71f)
-        check(vertical.max() - vertical.min() in 3f..9f)
-        check(horizontal.zipWithNext().any { (x, y) -> x < y })
-        check(horizontal.zipWithNext().any { (x, y) -> x > y })
-        check(samples.min() < 1f && samples.max() > 5f && samples.distinct().size > 350)
+    }
+
+    @Test fun whitePixelStarsKeepTheirOwnGridAndCrossTheViewport() {
+        val style = ParticleStyle.PIXELS
+        check(style.rgb(true) == 0xffffff && style.rgb(false) == 0xffffff)
+        val field = ParticlePhysics(style, Random(2))
+        val n = field.count(250)
+        val radii = field.particles.take(n).map { it.radius }
+        check(radii.distinct().size > 8)
+        check(radii.max() * 2f <= 10f)
+        val frames = mutableSetOf<Int>()
+        var crossedX = false
+        var crossedY = false
+        var left = false
+        var right = false
+        repeat(4800) {
+            val p = field.particles.first()
+            val oldX = p.x
+            val oldY = p.y
+            field.advance(3f / 120f, 360f, 800f, n)
+            for (i in 0 until n) check(field.particles[i].radius == radii[i])
+            val dx = p.x - oldX
+            val dy = p.y - oldY
+            if (abs(dx) > .5f) crossedX = true else {
+                check(abs(dx) * 360f < 1.65f)
+                if (dx < 0f) left = true
+                if (dx > 0f) right = true
+            }
+            if (abs(dy) > .5f) crossedY = true else check(abs(dy) * 800f < .7f)
+            frames.add(p.starFrame)
+        }
+        check(crossedX && crossedY && left && right)
+        check(frames == PixelStar.frames.indices.toSet())
+        val areas = PixelStar.frames.indices.map { frame ->
+            (-4..4).sumOf { y -> max(0, 2 * PixelStar.row(frame, y) - 1) }
+        }
+        check(areas.first() == 1 && areas.last() < 24)
+        check(areas.zipWithNext().all { (a, b) -> b > a })
+        // Every mask has the same width and height, and never stretches a cell.
+        for (frame in frames) {
+            for (y in -4..4) for (x in -4..4) {
+                check((abs(x) < PixelStar.row(frame, y)) == (abs(y) < PixelStar.row(frame, x)))
+            }
+        }
     }
 
     @Test fun snowAndBubblesReactInOppositeDirections() {
@@ -115,24 +143,25 @@ class BackdropTest {
         check(gravity.x > 0f && gravity.y < 0f)
     }
 
-    @Test fun glassProjectionFollowsAllFourPanelCornersIncludingTallPanels() {
+    @Test fun glassCornersFollowAndroidLayerAtEachDensityAndPanelSize() {
         val random = Random(880)
-        val matrix = FloatArray(9)
         repeat(400) {
-            val motion = PanelPose(random.nextFloat() * 2f - 1f, random.nextFloat() * 2f - 1f)
+            val pose = PanelPose(random.nextFloat() * 2f - 1f, random.nextFloat() * 2f - 1f)
             val density = 1f + random.nextFloat() * 3f
             val halfX = 44f + random.nextFloat() * 326f
             val halfY = 16f + random.nextFloat() * 780f
-            motion.fill(matrix, density, 2f * halfX * density, 2f * halfY * density)
+            val distancePx = 72f * PanelPose.camera(density, 2 * halfX * density, 2 * halfY * density)
             val extent = max(1f, max(halfX, halfY) / 190f)
+            val rx = Math.toRadians(pose.rotationX.toDouble())
+            val ry = Math.toRadians(pose.rotationY.toDouble())
             for (x in listOf(-halfX, halfX)) for (y in listOf(-halfY, halfY)) {
-                val w = 1f + (matrix[6] * x + matrix[7] * y) * density
-                val dx = (matrix[0] * x + matrix[1] * y) / w
-                val dy = matrix[4] * y / w
-                val unrotatedX = dx * motion.inverseX + dy * motion.inverseXY
-                val unrotatedY = dy * motion.inverseY
-                val f = 1f - (unrotatedX * motion.px + unrotatedY * motion.py) / (extent * extent)
-                check(abs(unrotatedX / f - x) < .001f && abs(unrotatedY / f - y) < .001f)
+                val w = 1f + (pose.px * x + pose.py * y) / (extent * extent)
+                val u = pose.xx * x / w
+                val v = (pose.yx * x + pose.yy * y) / w
+                val z = sin(rx) * y - cos(rx) * sin(ry) * x
+                val perspective = distancePx / (distancePx - z * density)
+                check(abs(u - cos(ry) * x * perspective) < .001)
+                check(abs(v - (sin(rx) * sin(ry) * x + cos(rx) * y) * perspective) < .001)
             }
         }
     }

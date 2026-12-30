@@ -2,7 +2,6 @@ package studio.audio
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Matrix
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -12,12 +11,10 @@ import android.view.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -25,65 +22,45 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
 import kotlin.math.*
 
-/** Rotation around the panel centre followed by perspective projection. The glass
- * shader uses the exact inverse in dp to sample the same rounded silhouette. */
+/** Android RenderNode applies Y before X. Its camera distance is expressed in
+ * 72-pixel units. The GL vertex shader uses the same projection in dp. */
 internal class PanelPose(x: Float, y: Float) {
     private val yaw = -.118f * x
     private val pitch = .118f * y
+    val rotationX = pitch * (180f / PI.toFloat())
+    val rotationY = yaw * (180f / PI.toFloat())
     val shiftX = 4f * x
     val shiftY = 3f * y
-    private val xx = cos(yaw)
-    private val xy = sin(yaw) * sin(pitch)
-    private val yy = cos(pitch)
-    val px = sin(yaw) / 860f
-    val py = -cos(yaw) * sin(pitch) / 860f
-    val inverseX = 1f / xx
-    val inverseXY = -xy / (xx * yy)
-    val inverseY = 1f / yy
-
-    fun fill(matrix: FloatArray, density: Float, width: Float, height: Float) {
-        // Limit the displacement on exceptionally tall settings panels.
-        val extent = max(1f, max(width, height) / (380f * density))
-        val scale = density * extent * extent
-        matrix[0] = xx
-        matrix[1] = xy
-        matrix[2] = 0f
-        matrix[3] = 0f
-        matrix[4] = yy
-        matrix[5] = 0f
-        matrix[6] = px / scale
-        matrix[7] = py / scale
-        matrix[8] = 1f
-    }
+    val xx = cos(yaw)
+    val yx = sin(pitch) * sin(yaw)
+    val yy = cos(pitch)
+    val px = yy * sin(yaw) / DISTANCE
+    val py = -sin(pitch) / DISTANCE
 
     companion object {
+        private const val DISTANCE = 860f
         val Flat = PanelPose(0f, 0f)
+        fun camera(density: Float, width: Float, height: Float): Float {
+            val extent = max(1f, max(width, height) / (380f * density))
+            return DISTANCE / 72f * density * extent * extent
+        }
     }
 }
 
-@Composable
-internal fun Modifier.panelMotion(scene: GlassPanes): Modifier {
-    val matrix = remember { Matrix() }
-    val values = remember { FloatArray(9) }
-    return drawWithContent {
-        val pose = scene.pose
-        if (pose === PanelPose.Flat) {
-            drawContent()
-        } else {
-            pose.fill(values, density, size.width, size.height)
-            matrix.setValues(values)
-            val canvas = drawContext.canvas.nativeCanvas
-            val saved = canvas.save()
-            try {
-                canvas.translate(center.x + pose.shiftX * density, center.y + pose.shiftY * density)
-                canvas.concat(matrix)
-                canvas.translate(-center.x, -center.y)
-                drawContent()
-            } finally {
-                canvas.restoreToCount(saved)
-            }
-        }
-    }.graphicsLayer()
+// Read the shared sensor value only in the layer block. Android can transform
+// the recorded panel without replaying the editor's text, clipping and sliders
+// into a perspective Canvas every time the sensor moves.
+internal fun Modifier.panelMotion(scene: GlassPanes): Modifier = graphicsLayer {
+    val pose = scene.pose
+    translationX = pose.shiftX * density
+    translationY = pose.shiftY * density
+    rotationX = pose.rotationX
+    rotationY = pose.rotationY
+    cameraDistance = PanelPose.camera(density, size.width, size.height)
+    // Keep very tall scrolling containers out of the texture cache.
+    if (size.maxDimension <= 4096f && size.width * size.height <= 2_500_000f) {
+        compositingStrategy = CompositingStrategy.Offscreen
+    }
 }
 
 /** Capture the normal of the screen in the phone's initial reference frame.
@@ -152,8 +129,15 @@ private class PanelMotionListener(
         if (vector) SensorManager.getRotationMatrixFromVector(matrix, event.values)
         tilt.read(if (vector) matrix else event.values, rotation(), vector)
         val scale = strength()
-        targetX = tilt.x * scale
-        targetY = tilt.y * scale
+        val tx = tilt.x * scale
+        val ty = tilt.y * scale
+        // At rest sensor noise is usually much smaller than one visible pixel.
+        // Always allow a return to neutral, including after a display rotation.
+        if (tx != 0f || ty != 0f) {
+            if (max(abs(tx - targetX), abs(ty - targetY)) < .012f) return
+        }
+        targetX = tx
+        targetY = ty
         schedule()
     }
 

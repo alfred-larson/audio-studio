@@ -10,7 +10,7 @@ enum class ParticleStyle(
 ) {
     SNOW(0, StudioLabel("Снег", "Snow", "Сніг"), 38, 0x506689, 0xffffff),
     STARS(1, StudioLabel("Звёзды", "Stars", "Зорі"), 28, 0x59449d, 0xffffff),
-    PIXELS(2, StudioLabel("Пиксельные звёзды", "Pixel stars", "Піксельні зорі"), 18, 0xffffff, 0xffffff),
+    PIXELS(2, StudioLabel("Пиксельные звёзды", "Pixel stars", "Піксельні зорі"), 10, 0xffffff, 0xffffff),
     FIREFLIES(3, StudioLabel("Светлячки", "Fireflies", "Світлячки"), 26, 0x568411, 0xd7ff85),
     BUBBLES(4, StudioLabel("Пузырьки", "Bubbles", "Бульбашки"), 20, 0x266bb2, 0xb9edff),
     COMETS(5, StudioLabel("Кометы", "Comets", "Комети"), 10, 0x5e4abb, 0xc4e4ff);
@@ -20,11 +20,26 @@ enum class ParticleStyle(
     internal val followsGravity get() = this == SNOW || this == BUBBLES
 }
 
+/** Six original 9 x 9 silhouettes. Each row is mirrored about both axes.
+ * Three bits store the number of lit cells from the centre to one edge.
+ * Both the GL and Canvas paths read these masks at a fixed pixel pitch. */
+internal object PixelStar {
+    private fun rows(vararg cells: Int): Int =
+        cells.foldIndexed(0) { i, bits, width -> bits or (width shl (i * 3)) }
+
+    val frames = intArrayOf(
+        rows(1), rows(2, 1), rows(3, 1, 1),
+        rows(4, 1, 1, 1), rows(4, 2, 1, 1), rows(5, 2, 1, 1, 1)
+    )
+    fun row(frame: Int, y: Int) = (frames[frame] ushr (3 * abs(y))) and 7
+}
+
 internal class BackgroundParticle(random: Random, index: Int) {
     var x = random.nextFloat()
     var y = random.nextFloat()
-    val anchorX = x
-    val anchorY = y
+    val flightX = if (index % 2 == 0) 1f else -1f
+    val flightY = if (index % 3 == 0) 1f else -1f
+    var starFrame = 0
     val depth = random.nextFloat()
     var phase = random.nextFloat() * 6.283185f
     var sway = random.nextFloat() * 6.283185f
@@ -34,14 +49,18 @@ internal class BackgroundParticle(random: Random, index: Int) {
 }
 
 /** Positions are normalized, velocities are in dp/s. The shader and Canvas
- * fallback consume the same simulation, including the continuous star pulse. */
+ * fallback consume the same simulation and star frames. */
 internal class ParticlePhysics(val style: ParticleStyle, private val random: Random = Random.Default) {
     @Volatile private var targetX = 0f
     @Volatile private var targetY = 1f
     private var directionX = 0f
     private var directionY = 1f
 
-    val particles = Array(95) { BackgroundParticle(random, it) }
+    val particles = Array(95) { index ->
+        BackgroundParticle(random, index).apply {
+            if (style == ParticleStyle.PIXELS) radius = 4.5f * (.45f + depth * .59f)
+        }
+    }
 
     fun updateDirection(x: Float, y: Float, rotation: Int) {
         val dx: Float
@@ -99,19 +118,14 @@ internal class ParticlePhysics(val style: ParticleStyle, private val random: Ran
                     vy = -.32f + wave * .6f
                 }
                 ParticleStyle.PIXELS -> {
-                    // The slow side-to-side swing and the pulse have independent phases.
-                    // Anchor the orbit inside the viewport so a star never teleports.
+                    // Flight and twinkling run on separate clocks. A star keeps
+                    // its own pixel size and lights different cells on that grid.
                     val pulse = .5f - .5f * cos(p.phase)
-                    p.radius = .95f + (4.4f + 4.1f * z) * pulse
-                    p.alpha = .5f + .5f * pulse
-                    p.sway = (p.sway + seconds * (.32f + .20f * z)) % 6.2831855f
-                    val dx = min(.22f, (17f + 18f * z) / w)
-                    val dy = min(.06f, (1.8f + 2.2f * z) / h)
-                    val mx = min(.4f, dx + 8f / w)
-                    val my = min(.4f, dy + 8f / h)
-                    p.x = mx + p.anchorX * (1f - 2f * mx) + dx * sin(p.sway)
-                    p.y = my + p.anchorY * (1f - 2f * my) + dy * sin(2f * p.sway + z * 3f)
-                    continue
+                    p.starFrame = (pulse * PixelStar.frames.lastIndex).roundToInt()
+                    p.alpha = .56f + .44f * pulse
+                    p.sway = (p.sway + seconds * (.61f + .32f * z)) % 6.2831855f
+                    vx = p.flightX * (11f + 9f * z) + (22f + 21f * z) * cos(p.sway)
+                    vy = p.flightY * (6f + 9f * z) + (5f + 6f * z) * sin(p.sway * 2f + z * 4f)
                 }
                 ParticleStyle.FIREFLIES -> {
                     val glow = .5f + .5f * sin(2f * p.phase + z * 4f)
@@ -137,8 +151,17 @@ internal class ParticlePhysics(val style: ParticleStyle, private val random: Ran
             }
             p.x += vx * seconds / w
             p.y += vy * seconds / h
-            val mx = (p.radius + 1f) / w
-            val my = (p.radius + 1f) / h
+            val margin = p.radius + if (style == ParticleStyle.PIXELS) 2.5f else 1f
+            val mx = margin / w
+            val my = margin / h
+            if (style == ParticleStyle.PIXELS) {
+                // Wrap off-screen, preserving the other axis, size and phase.
+                if (p.x > 1f + mx) p.x -= 1f + 2f * mx
+                if (p.x < -mx) p.x += 1f + 2f * mx
+                if (p.y > 1f + my) p.y -= 1f + 2f * my
+                if (p.y < -my) p.y += 1f + 2f * my
+                continue
+            }
             when {
                 p.y > 1f + my || p.y < -my -> {
                     p.y = if (p.y > 1f) -my else 1f + my

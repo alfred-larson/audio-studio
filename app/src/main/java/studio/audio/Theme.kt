@@ -265,16 +265,16 @@ internal val LocalGlassPanes = staticCompositionLocalOf { GlassPanes() }
 internal fun Modifier.studioGlass(bar: Boolean = false): Modifier {
     val a = LocalAppearance.current
     val scene = LocalGlassPanes.current
-    val motion = if (!bar && a.tiltActive) panelMotion(scene) else this
-    if (!a.panelEffects) return motion
-    val bounds = GlassElement(scene, LocalDensity.current.density)
-    if (!a.liquidGlass) return motion.then(bounds)
+    // The logical bounds must stay outside the moving layer. The vertex
+    // shader applies the same tilt once, independently of layout and scrolling.
+    val fixed = if (a.panelEffects) then(GlassElement(scene, LocalDensity.current.density)) else this
+    val motion = if (!bar && a.tiltActive) fixed.panelMotion(scene) else fixed
+    if (!a.liquidGlass) return motion
     val sheen = remember(a.glassHighlights) {
         val strength = a.glassHighlights / 100f
         Brush.linearGradient(listOf(Color.White.copy(.22f * strength), Color.Transparent, Color.White.copy(.06f * strength)))
     }
-    val panel = motion.background(sheen, if (bar) RectangleShape else MaterialTheme.shapes.large)
-    return panel.then(bounds)
+    return motion.background(sheen, if (bar) RectangleShape else MaterialTheme.shapes.large)
 }
 
 val studioPanelColor: Color

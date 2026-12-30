@@ -168,11 +168,15 @@ private fun ParticleCanvas(physics: ParticlePhysics, count: Int, revision: IntSt
                     }) { drawPath(star, paint) }
                 }
                 ParticleStyle.PIXELS -> {
-                    val cell = max(.52f * densityScale, radius / 4.5f)
-                    if (!dark) drawCircle(Color(0xff584979).copy(alpha = particle.alpha * .22f), radius * .9f, center)
-                    drawRect(paint, center - Offset(radius, cell * .5f), Size(2f * radius, cell))
-                    drawRect(paint, center - Offset(cell * .5f, radius), Size(cell, 2f * radius))
-                    drawRect(paint, center - Offset(cell, cell) * 1.5f, Size(3f * cell, 3f * cell))
+                    val cell = max(1f, round(radius / 4.5f))
+                    val left = round(center.x - cell * .5f)
+                    val top = round(center.y - cell * .5f)
+                    for (dy in -4..4) {
+                        val span = PixelStar.row(particle.starFrame, dy)
+                        if (span == 0) continue
+                        drawRect(paint, Offset(left - (span - 1) * cell, top + dy * cell),
+                            Size((2 * span - 1) * cell, cell))
+                    }
                 }
                 ParticleStyle.FIREFLIES -> {
                     drawCircle(paint.copy(alpha = particle.alpha * .09f), radius, center)

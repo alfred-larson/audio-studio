@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.size.Scale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +48,9 @@ internal class BackdropTexture(
     private val scope = CoroutineScope(SupervisorJob() + handler.asCoroutineDispatcher())
     private val video = media.kind == BackdropKind.VIDEO
     private val target = if (video) GL_TEXTURE_EXTERNAL_OES else GL_TEXTURE_2D
+    // Keep photos out of the texture units used by the scene render targets,
+    // blur and fluid simulation. External video has its own binding target.
+    private val unit = if (video) 0 else 5
     private val texture = IntArray(1)
     private val matrix = FloatArray(16)
     private val crop = FloatArray(2)
@@ -68,15 +72,20 @@ internal class BackdropTexture(
 
     fun start() {
         glGenTextures(1, texture, 0)
-        glActiveTexture(GL_TEXTURE0)
+        glActiveTexture(GL_TEXTURE0 + unit)
         glBindTexture(target, texture[0])
+        if (video) setFiltering() else glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 0)
+        glActiveTexture(GL_TEXTURE0)
+        GlUtil.checkGlError()
+        handler.postDelayed(timeout, 18_000L)
+        if (video) startVideo() else loadPhoto()
+    }
+
+    private fun setFiltering() {
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
         glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
         glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
-        GlUtil.checkGlError()
-        handler.postDelayed(timeout, 18_000L)
-        if (video) startVideo() else loadPhoto()
     }
 
     private fun loadPhoto() {
@@ -88,7 +97,7 @@ internal class BackdropTexture(
                 glGetIntegerv(GL_MAX_TEXTURE_SIZE, max, 0)
                 val size = minOf(3072, max[0])
                 val request = ImageRequest.Builder(context).data(media.uri)
-                    .size(size, size).scale(Scale.FIT).allowHardware(false)
+                    .size(size, size).scale(Scale.FIT).precision(Precision.INEXACT).allowHardware(false)
                     .bitmapConfig(Bitmap.Config.ARGB_8888)
                     .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED)
                     .networkCachePolicy(CachePolicy.DISABLED).build()
@@ -96,10 +105,14 @@ internal class BackdropTexture(
                     ?: error("No image")
                 ensureActive()
                 if (closed) return@launch
-                glActiveTexture(GL_TEXTURE0)
-                glBindTexture(target, texture[0])
-                GLUtils.texImage2D(target, 0, bitmap, 0)
-                GlUtil.checkGlError()
+                glActiveTexture(GL_TEXTURE0 + unit)
+                try {
+                    glBindTexture(target, texture[0])
+                    GLUtils.texImage2D(target, 0, bitmap, 0)
+                    GlUtil.checkGlError()
+                } finally {
+                    glActiveTexture(GL_TEXTURE0)
+                }
                 aspect = bitmap.width.toFloat() / bitmap.height
                 Matrix.setIdentityM(matrix, 0)
                 matrix[5] = -1f
@@ -168,10 +181,14 @@ internal class BackdropTexture(
         }
         if (!ready) return false
         backdropCrop(aspect, width.toFloat() / height, crop)
-        glActiveTexture(GL_TEXTURE0)
+        glActiveTexture(GL_TEXTURE0 + unit)
         glBindTexture(target, texture[0])
+        // The sampled bitmap has no mip chain. Bind the level-zero filter
+        // after changing the render target, including on the very first frame.
+        if (!video) setFiltering()
+        glActiveTexture(GL_TEXTURE0)
         program.use()
-        glUniform1i(source, 0)
+        glUniform1i(source, unit)
         glUniformMatrix4fv(transform, 1, false, matrix, 0)
         glUniform4f(viewport, 1f / width, 1f / height, crop[0], crop[1])
         glUniform3f(base, ((background shr 16) and 255) / 255f, ((background shr 8) and 255) / 255f,
