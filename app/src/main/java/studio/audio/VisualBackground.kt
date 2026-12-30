@@ -1,0 +1,960 @@
+package studio.audio
+
+import android.content.Context
+import android.content.res.AssetManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.widget.FrameLayout
+import android.view.TextureView
+import android.graphics.PixelFormat
+import android.opengl.EGL14
+import android.opengl.GLES30.*
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.PowerManager
+import android.util.Log
+import android.util.LruCache
+import android.view.Choreographer
+import android.view.Display
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.media3.common.C
+import androidx.media3.common.util.GlProgram
+import androidx.media3.common.util.GlUtil
+import androidx.media3.common.util.UnstableApi
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.exp
+import kotlin.math.roundToInt
+
+class VisualStats {
+    var status by mutableStateOf("")
+        internal set
+}
+
+internal fun severeHeat(status: Int) =
+    Build.VERSION.SDK_INT >= 29 && status >= PowerManager.THERMAL_STATUS_SEVERE
+
+@Composable
+internal fun thermalStatus(): Int {
+    if (Build.VERSION.SDK_INT < 29) return 0
+    val power = LocalView.current.context.getSystemService(PowerManager::class.java)
+    var status by remember(power) { mutableIntStateOf(power.currentThermalStatus) }
+    LifecycleStartEffect(power) {
+        val listener = PowerManager.OnThermalStatusChangedListener { status = it }
+        power.addThermalStatusListener(listener)
+        onStopOrDispose { power.removeThermalStatusListener(listener) }
+    }
+    return status
+}
+
+internal object VisualCapture {
+    @Volatile var active = false
+        private set
+    private var users = 0
+
+    fun start() {
+        if (++users == 1) {
+            NativeAudio.enableVisuals(true)
+            active = true
+        }
+    }
+
+    fun stop() {
+        if (--users == 0) {
+            active = false
+            NativeAudio.enableVisuals(false)
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun Display?.hdrTransfers(): List<Int> {
+    if (this == null || Build.VERSION.SDK_INT < 33) return emptyList()
+    val types = if (Build.VERSION.SDK_INT >= 34) mode.supportedHdrTypes else hdrCapabilities.supportedHdrTypes
+    return buildList {
+        if (Display.HdrCapabilities.HDR_TYPE_HDR10 in types || Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS in types) add(C.COLOR_TRANSFER_ST2084)
+        if (Display.HdrCapabilities.HDR_TYPE_HLG in types) add(C.COLOR_TRANSFER_HLG)
+    }
+}
+
+@Composable
+fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
+    val mode = LocalVisualMode.current
+    // Leaving the animated branch releases its EGL surface and unregisters
+    // the background's audio capture. No render loop runs behind this box.
+    if (mode.simple) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        SideEffect {
+            vm.visualStats.status = if (mode == VisualMode.COOLING) appText(R.string.ui_device_cooling_down)
+                else appText(R.string.ui_power_saving)
+        }
+        return
+    }
+    val appearance = LocalAppearance.current
+    // Reduce background pixel cost under heat without lowering the window refresh rate.
+    val scaleLimit = when {
+        thermal >= PowerManager.THERMAL_STATUS_MODERATE -> 60
+        thermal >= PowerManager.THERMAL_STATUS_LIGHT -> 75
+        else -> 100
+    }
+    val panes = LocalGlassPanes.current
+    val v = appearance.visuals
+    val lifecycle = LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val visible = lifecycle.value.isAtLeast(Lifecycle.State.STARTED)
+    var lensFailed by remember { mutableStateOf(false) }
+    var hdrFailed by remember(v.hdr, v.enabled) { mutableStateOf(false) }
+    var failed by remember(v.enabled, v.style, v.hdr) { mutableStateOf(false) }
+    val animated = visible && ((v.enabled && v.brightness > 0) || appearance.liquidGlass) && !failed
+    val display = LocalView.current.display
+    val hdr = if (animated && v.enabled && v.hdr && !hdrFailed) display.hdrTransfers() else emptyList()
+    // The view can outlive a style change. A deferred failure must update the
+    // current style's state, even if the EGL surface was created much earlier.
+    val onFailure by rememberUpdatedState<() -> Unit>({ if (hdr.isNotEmpty()) hdrFailed = true else failed = true })
+    // Keep HDR on its 10-bit surface. With glass on modern SDR screens, the
+    // scene is sampled inside the same display list as the Compose overlay.
+    val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.liquidGlass && hdr.isEmpty() && !lensFailed
+    val palette = appearance.palette
+    val tint = when {
+        !animated -> 1f
+        !v.enabled -> 0f
+        else -> 1f - v.brightness * (if (appearance.dark) .01f else .008f)
+    }
+    val brush = remember(palette, tint) { palette.backgroundBrush(tint) }
+    Box(Modifier.fillMaxSize()) {
+        if (animated) {
+            if (v.enabled && v.response > 0) {
+                LifecycleStartEffect(vm) {
+                    VisualCapture.start()
+                    onStopOrDispose { VisualCapture.stop() }
+                }
+            }
+            key(hdr, frameGlass) {
+                AndroidView(
+                    modifier = Modifier.matchParentSize(),
+                    factory = { context ->
+                        BackgroundSurface(context).also {
+                            it.initialize(appearance, hdr, vm.visualStats, panes, frameGlass) {
+                                if (frameGlass) lensFailed = true else onFailure()
+                            }
+                        }
+                    },
+                    onRelease = { it.release() },
+                    update = { it.configure(appearance, scaleLimit) }
+                )
+            }
+        } else {
+            SideEffect {
+                vm.visualStats.status = if (failed) appText(R.string.ui_static_background_opengl_unavailable) else ""
+            }
+        }
+        Box(Modifier.matchParentSize().background(brush))
+        WinterSnow(
+            enabled = visible && appearance.snow,
+            dark = appearance.dark,
+            densityPercent = appearance.snowDensity,
+            speedPercent = appearance.snowSpeed,
+            fps = v.fps,
+            scene = if (animated && appearance.liquidGlass) panes else null,
+            modifier = Modifier.matchParentSize()
+        )
+    }
+}
+
+// Keep the window buffers at the View's size. Only an internal render target
+// changes resolution under load. Text and controls never enter this pass.
+@androidx.annotation.OptIn(UnstableApi::class)
+private class BackgroundSurface(context: Context) : FrameLayout(context), SurfaceHolder.Callback,
+    TextureView.SurfaceTextureListener {
+    private var screen: SurfaceView? = null
+    private var texture: TextureView? = null
+    private var suppliedSurface: Surface? = null
+    private var lens: FrameGlass? = null
+    private var needsLens = false
+    private var disposed = false
+    private lateinit var appearance: Appearance
+    private var hdr = emptyList<Int>()
+    private lateinit var stats: VisualStats
+    private lateinit var panes: GlassPanes
+    private lateinit var fallback: () -> Unit
+    private var renderer: BackgroundRenderer? = null
+    private var scalePercent = 100
+    private var scaleLimit = 100
+    private var streak = 0
+    private var boundsPending = false
+    private val boundsChanged: () -> Unit = {
+        if (texture != null) {
+            // The overlay can move 120 times a second even on a static scene.
+            // No GL render or roundtrip to a Handler is needed for scrolling.
+            if (!needsLens) {
+                needsLens = true
+                invalidate()
+            }
+        } else if (!boundsPending) {
+            boundsPending = true
+            // Publish all panel positions from this layout pass together.
+            post {
+                boundsPending = false
+                if (!disposed) {
+                    panes.publish()
+                    renderer?.layoutChanged()
+                }
+            }
+        }
+    }
+
+    fun initialize(options: Appearance, useHdr: List<Int>, diagnostics: VisualStats,
+                   glass: GlassPanes, frameGlass: Boolean, onFailure: () -> Unit) {
+        appearance = options
+        hdr = useHdr
+        stats = diagnostics
+        panes = glass
+        fallback = onFailure
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        isFocusable = false
+        isClickable = false
+        if (Build.VERSION.SDK_INT >= 33 && frameGlass) {
+            try {
+                lens = FrameGlass(context.assets)
+                texture = TextureView(context).also {
+                    it.isOpaque = true
+                    it.surfaceTextureListener = this
+                    addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                }
+            } catch (error: Exception) {
+                rejectLens(error)
+            }
+        } else {
+            screen = SurfaceView(context).also {
+                it.holder.setFormat(if (hdr.isNotEmpty()) PixelFormat.RGBA_1010102 else PixelFormat.RGBA_8888)
+                it.holder.addCallback(this)
+                if (hdr.isNotEmpty() && Build.VERSION.SDK_INT >= 35) runCatching { it.setDesiredHdrHeadroom(2f) }
+                addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+        }
+    }
+
+    private fun rejectLens(error: Exception) {
+        Log.w("StudioVisuals", "Frame glass unavailable, switching to GLES", error)
+        post { if (!disposed) fallback() }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (needsLens && Build.VERSION.SDK_INT >= 33 && !disposed) {
+            needsLens = false
+            try {
+                lens?.apply(this, panes.publish(), appearance)
+            } catch (error: Exception) {
+                rejectLens(error)
+            }
+        }
+        super.dispatchDraw(canvas)
+    }
+
+    fun configure(next: Appearance, maxScale: Int) {
+        if (appearance === next && scaleLimit == maxScale) return
+        val fpsChanged = appearance.visuals.fps != next.visuals.fps ||
+            appearance.visuals.enabled != next.visuals.enabled || appearance.snow != next.snow
+        val resolutionChanged = appearance.visuals.nativeResolution != next.visuals.nativeResolution || scaleLimit != maxScale
+        appearance = next
+        scaleLimit = maxScale
+        renderer?.appearance = next
+        if (texture != null) boundsChanged()
+        renderer?.redraw()
+        if (fpsChanged || resolutionChanged) {
+            streak = 0
+            scalePercent = maxScale
+            resize(width, height)
+            requestRate()
+        }
+    }
+
+    private fun requestRate() {
+        val surface = suppliedSurface ?: screen?.holder?.surface ?: return
+        if (Build.VERSION.SDK_INT >= 30 && surface.isValid) {
+            runCatching {
+                val rate = if ((appearance.visuals.enabled || appearance.snow) && appearance.visuals.fps == 120) 120f else 0f
+                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        resize(w, h)
+    }
+
+    private fun resize(w: Int, h: Int) {
+        if (w < 1 || h < 1 || disposed) return
+        // SurfaceView supplies its first valid dimensions in surfaceChanged.
+        val surface = suppliedSurface ?: screen?.holder?.surface?.takeIf { renderer != null } ?: return
+        if (!surface.isValid) return
+        attachScene(surface, w, h)
+        if (texture != null) boundsChanged()
+    }
+
+    private fun report(fps: Int, w: Int, h: Int, transfer: Int) {
+        val screen = display
+        val mode = when {
+            transfer == C.COLOR_TRANSFER_ST2084 -> appText(R.string.ui_hdr_bt_2020_pq_10_bit)
+            transfer == C.COLOR_TRANSFER_HLG -> appText(R.string.ui_hdr_bt_2020_hlg_10_bit)
+            appearance.visuals.hdr -> if (screen.hdrTransfers().isEmpty()) appText(R.string.ui_sdr_display_doesnt_report_hdr10_hlg)
+                else appText(R.string.ui_sdr_egl_didnt_provide_10_bit_hdr)
+            else -> "SDR"
+        }
+        val headroom = if (transfer != C.COLOR_TRANSFER_SDR && Build.VERSION.SDK_INT >= 34 && screen?.isHdrSdrRatioAvailable == true) {
+            String.format(Locale.getDefault(), " · HDR/SDR ×%.2f", screen.hdrSdrRatio)
+        } else ""
+        val rate = if (fps == 0) appText(R.string.ui_static_background) else "$fps FPS"
+        val glass = if (texture != null) " · AGSL" else ""
+        stats.status = "$mode · $w × $h · $rate$headroom$glass"
+        if (appearance.visuals.nativeResolution || scaleLimit < 100 || !appearance.visuals.enabled) return
+        val target = minOf(appearance.visuals.fps.toFloat(), screen?.refreshRate ?: 60f)
+        streak = when {
+            fps < target * .88f -> minOf(streak, 0) - 1
+            fps >= target * .98f -> maxOf(streak, 0) + 1
+            else -> 0
+        }
+        val next = when {
+            streak <= -3 -> maxOf(75, scalePercent - 5)
+            streak >= 6 -> minOf(100, scalePercent + 5)
+            else -> scalePercent
+        }
+        if (next != scalePercent) {
+            scalePercent = next
+            streak = 0
+            resize(width, height)
+        }
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        requestRate()
+        stats.status = appText(R.string.ui_preparing_background)
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        attachScene(holder.surface, width, height)
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (disposed) return
+        suppliedSurface = Surface(surface)
+        stats.status = appText(R.string.ui_preparing_background)
+        requestRate()
+        resize(width, height)
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) =
+        resize(width, height)
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        detachScene()
+        return true
+    }
+
+    private fun attachScene(surface: Surface, width: Int, height: Int) {
+        if (width <= 0 || height <= 0 || disposed) return
+        val worker = renderer ?: BackgroundRenderer(context.assets, surface, hdr, appearance, panes, texture == null,
+            onReport = { source, fps, w, h, transfer ->
+                post { if (renderer === source) report(fps, w, h, transfer) }
+            },
+            onFailure = { source -> post { if (renderer === source) fallback() } }
+        ).also {
+            renderer = it
+            panes.onBoundsChanged = boundsChanged
+            if (texture == null) panes.publish()
+        }
+        worker.resize(width, height, this.width.coerceAtLeast(1) / resources.displayMetrics.density, scalePercent)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) = detachScene()
+
+    fun release() {
+        disposed = true
+        screen?.holder?.removeCallback(this)
+        texture?.surfaceTextureListener = null
+        detachScene()
+    }
+
+    private fun detachScene() {
+        val old = renderer
+        renderer = null
+        if (panes.onBoundsChanged === boundsChanged) panes.onBoundsChanged = null
+        old?.stop()
+        suppliedSurface?.release()
+        suppliedSurface = null
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class BackgroundRenderer(
+    private val assets: AssetManager,
+    private val surface: Surface,
+    private val hdr: List<Int>,
+    @Volatile var appearance: Appearance,
+    private val panes: GlassPanes,
+    private val bakeGlass: Boolean,
+    private val onReport: (BackgroundRenderer, Int, Int, Int, Int) -> Unit,
+    private val onFailure: (BackgroundRenderer) -> Unit
+) : Choreographer.FrameCallback {
+    private val thread = HandlerThread("Studio-visuals").apply { start() }
+    private val handler = Handler(thread.looper)
+    private var display = EGL14.EGL_NO_DISPLAY
+    private var context = EGL14.EGL_NO_CONTEXT
+    private var window = EGL14.EGL_NO_SURFACE
+    private var outputWidth = 0
+    private var outputHeight = 0
+    private var resolution = 100
+    private var verifySize = 0
+    private val eglSize = IntArray(2)
+    private var width = 0
+    private var height = 0
+    private var widthDp = 0f
+    private var previous = 0L
+    private var next = 0L
+    private var start = 0L
+    private var frames = 0
+    private var time = 0.0
+    private var lastSound = 0L
+    private var lastBass = 0f
+    private var pulseAt = 0L
+    private var pulseStrength = 0f
+    private var pulseAge = 2f
+    private var transfer = C.COLOR_TRANSFER_SDR
+    private val input = FloatArray(7)
+    private val audio = FloatArray(input.size)
+    private val programs = object : LruCache<String, Program>(3) {
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Program, newValue: Program?) {
+            runCatching { oldValue.gl.delete() }
+        }
+    }
+    private val fluids = mutableMapOf<VisualVersion, FluidMetal>()
+    private var fluidUnavailable = false
+    private var lens: GlProgram? = null
+    private var snow: GlProgram? = null
+    private val flakes = FloatArray(95 * 4)
+    private val lensUniforms = IntArray(5)
+    private var nodes = 0
+    private var texture = 0
+    private var framebuffer = 0
+    private var textureWidth = 0
+    private var textureHeight = 0
+    private var current = appearance.visuals
+    private var incoming: VisualOptions? = null
+    private var fade = 0f
+    private var scheduled = false
+    @Volatile private var stopped = false
+
+    private var renderedBounds: FloatArray? = null
+    private val renderLayout = Runnable {
+        if (!stopped && window != EGL14.EGL_NO_SURFACE && renderedBounds !== panes.bounds) {
+            if (scheduled) Choreographer.getInstance().removeFrameCallback(this)
+            next = 0L
+            doFrame(System.nanoTime())
+        }
+    }
+
+    fun layoutChanged() {
+        handler.removeCallbacks(renderLayout)
+        handler.post(renderLayout)
+    }
+
+    fun redraw() {
+        handler.post { scheduleFrame() }
+    }
+
+    private fun scheduleFrame(delayMs: Long = 0) {
+        if (scheduled || stopped || window == EGL14.EGL_NO_SURFACE) return
+        scheduled = true
+        Choreographer.getInstance().postFrameCallbackDelayed(this, delayMs)
+    }
+
+    private fun setOutput(w: Int, h: Int) {
+        outputWidth = w
+        outputHeight = h
+        width = maxOf(1, w * resolution / 100)
+        height = maxOf(1, h * resolution / 100)
+    }
+
+    private fun verifyWindowSize(): Boolean {
+        if (!EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, eglSize, 0) ||
+            !EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, eglSize, 1)) return false
+        val w = eglSize[0]
+        val h = eglSize[1]
+        if (w < 1 || h < 1 || (w == outputWidth && h == outputHeight)) return false
+        setOutput(w, h)
+        return true
+    }
+
+    fun resize(w: Int, h: Int, dp: Float, percent: Int) {
+        handler.post {
+            if (stopped) return@post
+            try {
+                resolution = percent
+                setOutput(w, h)
+                widthDp = dp
+                if (window == EGL14.EGL_NO_SURFACE) {
+                    display = GlUtil.getDefaultEglDisplay()
+                    val config = arrayOfNulls<android.opengl.EGLConfig>(1)
+                    val count = IntArray(1)
+                    val red = if (hdr.isEmpty()) 8 else 10
+                    val attrs = intArrayOf(
+                        EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                        EGL14.EGL_RED_SIZE, red, EGL14.EGL_GREEN_SIZE, red, EGL14.EGL_BLUE_SIZE, red,
+                        EGL14.EGL_ALPHA_SIZE, if (hdr.isEmpty()) 8 else 2, EGL14.EGL_NONE
+                    )
+                    check(EGL14.eglChooseConfig(display, attrs, 0, config, 0, 1, count, 0) && count[0] > 0) { "No GLES 3 EGL config for RGBA $red" }
+                    context = EGL14.eglCreateContext(display, config[0], EGL14.EGL_NO_CONTEXT,
+                        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+                    check(context != EGL14.EGL_NO_CONTEXT)
+                    for (candidate in hdr.ifEmpty { listOf(C.COLOR_TRANSFER_SDR) }) {
+                        val space = when (candidate) {
+                            C.COLOR_TRANSFER_ST2084 -> intArrayOf(0x309d, 0x3340, EGL14.EGL_NONE)
+                            C.COLOR_TRANSFER_HLG -> intArrayOf(0x309d, 0x3540, EGL14.EGL_NONE)
+                            else -> intArrayOf(EGL14.EGL_NONE)
+                        }
+                        window = EGL14.eglCreateWindowSurface(display, config[0], surface, space, 0)
+                        if (window != EGL14.EGL_NO_SURFACE) {
+                            transfer = candidate
+                            break
+                        }
+                        Log.w("StudioVisuals", "EGL transfer $candidate: 0x${EGL14.eglGetError().toString(16)}")
+                    }
+                    check(window != EGL14.EGL_NO_SURFACE) { "No EGL window for transfers $hdr" }
+                    GlUtil.focusEglSurface(display, context, window, w, h)
+                    if (hdr.isNotEmpty()) {
+                        val bits = IntArray(1)
+                        glGetIntegerv(GL_RED_BITS, bits, 0)
+                        check(bits[0] >= 10) { "EGL window is ${bits[0]}-bit" }
+                    }
+                }
+                // During rotation the consumer may still be showing the last
+                // pre-rotation buffer. Verify again as the new buffers arrive.
+                verifyWindowSize()
+                verifySize = 3
+                next = 0L
+                scheduleFrame()
+            } catch (error: Exception) {
+                fail(error)
+            }
+        }
+    }
+
+    private fun fail(error: Exception) {
+        if (stopped) return
+        Log.e("StudioVisuals", "Background surface unavailable", error)
+        onFailure(this)
+    }
+
+    override fun doFrame(now: Long) {
+        scheduled = false
+        if (stopped) return
+        val a = appearance
+        val options = a.visuals
+        val animated = options.enabled || a.snow
+        try {
+            if (!animated || now + 400_000L >= next) {
+                val interval = 1_000_000_000L / options.fps
+                next = (if (now - next > interval * 2) now else next) + interval
+                val dt = if (previous == 0L) 0f else ((now - previous) * 1e-9f).coerceIn(0f, .067f)
+                previous = now
+                if (options.enabled && options.response > 0 && NativeAudio.readVisuals(input)) {
+                    lastSound = now
+                    if (input[6] > .30f && input[6] - lastBass > .10f && now - pulseAt > 125_000_000L) {
+                        pulseAt = now
+                        pulseStrength = input[6]
+                    }
+                    lastBass = input[6]
+                }
+                if (now - lastSound > 48_000_000L) input.fill(0f)
+                val rise = 1f - exp(-dt / .016f)
+                val release = 1f - exp(-dt / .095f)
+                for (i in audio.indices) {
+                    val target = input[i] * options.response * .01f
+                    val blend = when {
+                        i == 6 -> if (target > audio[i]) rise else release
+                        i == 4 || i == 5 || target < audio[i] -> release
+                        else -> rise
+                    }
+                    audio[i] += (target - audio[i]) * blend
+                }
+                time += dt * (options.speed * .01f) * (.78f + .24f * audio[1] + .17f * audio[3])
+                pulseAge = ((now - pulseAt) * 1e-9f).coerceIn(0f, 2f)
+                if (options.enabled && (options.simulated || current.simulated || incoming?.simulated == true)) {
+                    if (options.simulated && !fluidUnavailable && options.version !in fluids) {
+                        try {
+                            val turbulent = options.version == VisualVersion.TURBULENT
+                            val shader = if (turbulent) "fluid-step614.glsl" else "fluid-step.glsl"
+                            fluids[options.version] = FluidMetal(source("screen.vert"), source(shader), width, height, turbulent)
+                        } catch (error: Exception) {
+                            Log.w("StudioVisuals", "Fluid targets unavailable; using procedural metal", error)
+                            while (glGetError() != GL_NO_ERROR) Unit
+                            fluidUnavailable = true
+                        }
+                    }
+                    val speed = options.speed * .01f
+                    if (options.simulated) fluids[options.version]?.advance(dt, speed, audio)
+                    if (current.simulated && (!options.simulated || current.version != options.version)) {
+                        fluids[current.version]?.advance(dt, speed, audio)
+                    }
+                }
+                val bounds = panes.bounds
+                renderedBounds = bounds
+                val glass = bakeGlass && a.liquidGlass && bounds.size >= 8 && bounds[0] > 0f && bounds[1] > 0f
+                val scaled = width != outputWidth || height != outputHeight
+                if (glass || scaled) bindScene() else {
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                    if (texture != 0) releaseScene()
+                }
+                glDisable(GL_SCISSOR_TEST)
+                glViewport(0, 0, width, height)
+                glClear(GL_COLOR_BUFFER_BIT)
+                drawTransition(a, dt)
+                if (incoming == null && fluids.isNotEmpty() && (!options.enabled || !options.simulated || fluids.size > 1)) {
+                    fluids.entries.removeAll { (version, fluid) ->
+                        val unused = !options.enabled || !options.simulated || version != options.version
+                        if (unused) fluid.close()
+                        unused
+                    }
+                }
+                if (a.liquidGlass && a.snow) panes.snow?.let { drawSnow(it, a, dt) }
+                if (glass) drawGlass(a, bounds)
+                else if (scaled) {
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0)
+                    glBlitFramebuffer(0, 0, width, height, 0, 0, outputWidth, outputHeight,
+                        GL_COLOR_BUFFER_BIT, GL_LINEAR)
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                }
+                if (stopped) return
+                check(EGL14.eglSwapBuffers(display, window)) { "EGL swap: ${EGL14.eglGetError()}" }
+                if (verifySize > 0) {
+                    verifySize--
+                    if (verifyWindowSize() && !animated) scheduleFrame()
+                }
+                if (!animated) {
+                    onReport(this, 0, width, height, transfer)
+                    start = 0L
+                    frames = 0
+                    return
+                }
+                if (start == 0L) start = now else frames++
+                if (now - start >= 1_000_000_000L) {
+                    onReport(this, (frames * 1e9 / (now - start)).roundToInt(), width, height, transfer)
+                    start = now
+                    frames = 0
+                }
+            }
+            // Static glass only needs a new frame when its bounds or appearance change.
+            scheduleFrame(maxOf(0L, (next - System.nanoTime()) / 1_000_000L - 16L))
+        } catch (error: Exception) {
+            fail(error)
+        }
+    }
+
+    private fun drawTransition(a: Appearance, dt: Float) {
+        val duration = if (a.visuals.enabled) a.duration(420) else 0
+        val options = a.visuals
+        if (duration == 0) {
+            incoming = null
+            current = options
+        } else if (incoming != null && options.sameEffect(current)) {
+            // Reverse the same blend in place when the previous swatch is tapped again.
+            current = checkNotNull(incoming)
+            incoming = options
+            fade = 1f - fade
+        } else {
+            val showing = incoming ?: current
+            if (!options.sameEffect(showing)) {
+                if (incoming != null && fade > .5f) current = showing
+                incoming = options
+                fade = 0f
+            }
+        }
+        draw(current, a)
+        val target = incoming ?: return
+        fade = minOf(1f, fade + dt * 1000 / duration)
+        val alpha = fade * fade * (3 - 2 * fade)
+        glEnable(GL_BLEND)
+        glBlendColor(0f, 0f, 0f, alpha)
+        glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA)
+        draw(target, a)
+        glDisable(GL_BLEND)
+        if (fade >= 1f) {
+            current = target
+            incoming = null
+        }
+    }
+
+    private fun source(file: String) = assets.open("visuals/$file").bufferedReader().use { it.readText() }
+
+    private fun releaseScene() {
+        glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+        glDeleteTextures(1, intArrayOf(texture), 0)
+        framebuffer = 0
+        texture = 0
+        textureWidth = 0
+        textureHeight = 0
+    }
+
+    private fun bindScene() {
+        if (texture == 0) {
+            val id = IntArray(1)
+            glGenTextures(1, id, 0)
+            texture = id[0]
+            glGenFramebuffers(1, id, 0)
+            framebuffer = id[0]
+            glBindTexture(GL_TEXTURE_2D, texture)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
+        if (width != textureWidth || height != textureHeight) {
+            val wide = transfer != C.COLOR_TRANSFER_SDR
+            glBindTexture(GL_TEXTURE_2D, texture)
+            glTexImage2D(GL_TEXTURE_2D, 0, if (wide) GL_RGB10_A2 else GL_RGBA8, width, height, 0,
+                GL_RGBA, if (wide) GL_UNSIGNED_INT_2_10_10_10_REV else GL_UNSIGNED_BYTE, null)
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0)
+            check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+            textureWidth = width
+            textureHeight = height
+        }
+    }
+
+    private fun drawSnow(physics: SnowPhysics, a: Appearance, dt: Float) {
+        val count = physics.count(a.snowDensity)
+        physics.advance(dt * a.snowSpeed * .01f, widthDp, widthDp * height / width, count)
+        for (i in 0 until count) {
+            val p = physics.particles[i]
+            flakes[i * 4] = p.x
+            flakes[i * 4 + 1] = p.y
+            flakes[i * 4 + 2] = p.radius / widthDp * (if (p.crystal) -1f else 1f)
+            flakes[i * 4 + 3] = p.alpha
+        }
+        val dark = a.dark
+        val program = snow ?: GlProgram(source("snow.vert"), source("snow.frag")).also { snow = it }
+        program.use()
+        glUniform4fv(program.getUniformLocation("uFlakes[0]"), count, flakes, 0)
+        glUniform1f(program.getUniformLocation("uWidth"), width.toFloat())
+        val color = program.getUniformLocation("uColor")
+        // The scene is already encoded; use SDR white (203 nits) for HDR snow.
+        when (transfer) {
+            C.COLOR_TRANSFER_ST2084 -> if (dark) glUniform3f(color, .581f, .581f, .581f) else glUniform3f(color, .362f, .382f, .437f)
+            C.COLOR_TRANSFER_HLG -> if (dark) glUniform3f(color, .75f, .75f, .75f) else glUniform3f(color, .348f, .382f, .489f)
+            else -> if (dark) glUniform3f(color, 1f, 1f, 1f) else glUniform3f(color, 80/255f, 102/255f, 137/255f)
+        }
+        glEnable(GL_BLEND)
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE)
+        glDrawArrays(GL_POINTS, 0, count)
+        glDisable(GL_BLEND)
+    }
+
+    private fun drawGlass(a: Appearance, bounds: FloatArray) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, outputWidth, outputHeight)
+        val program = lens ?: GlProgram(source("screen.vert"), source("glass.glsl")).also {
+            lensUniforms[0] = it.getUniformLocation("uLayout")
+            lensUniforms[1] = it.getUniformLocation("iResolution")
+            lensUniforms[2] = it.getUniformLocation("uOptics")
+            lensUniforms[3] = it.getUniformLocation("uPanels[0]")
+            lensUniforms[4] = it.getUniformLocation("uClip[0]")
+            lens = it
+        }
+        program.use()
+        val count = (bounds.size - 2) / 6
+        glUniform4f(lensUniforms[0], bounds[0], bounds[1], a.radius.toFloat(), count.toFloat())
+        glUniform2f(lensUniforms[1], outputWidth.toFloat(), outputHeight.toFloat())
+        glUniform4f(lensUniforms[2], a.glassDepth * .01f, a.glassDispersion * .01f,
+            a.glassHighlights * if (transfer == C.COLOR_TRANSFER_SDR) .0038f else .0012f, a.glassRimWidth.toFloat())
+        glUniform4fv(lensUniforms[3], count, bounds, 2)
+        glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_2D, texture)
+        glDrawArrays(GL_TRIANGLES, 0, 3)
+    }
+
+    // Units 0–3 belong to the scene and fluid simulation. This texture stays
+    // immutable and bound to unit 4 for the lifetime of this EGL context.
+    private fun ensureNodes() {
+        if (nodes != 0) return
+        val id = IntArray(1)
+        glGenTextures(1, id, 0)
+        nodes = id[0]
+        glActiveTexture(GL_TEXTURE4)
+        glBindTexture(GL_TEXTURE_2D, nodes)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, SceneNoise.SIZE, SceneNoise.SIZE,
+            0, GL_RGBA, GL_FLOAT, SceneNoise.pixels())
+        glActiveTexture(GL_TEXTURE0)
+        GlUtil.checkGlError()
+    }
+
+    private fun draw(options: VisualOptions, a: Appearance) {
+        val fluid = if (options.simulated && a.visuals.enabled) fluids[options.version] else null
+        val key = when {
+            !a.visuals.enabled -> "static"
+            options.simulated && fluid == null -> "mercury"
+            else -> options.shader
+        }
+        val program = programs.get(key) ?: run {
+            val define = when (transfer) {
+                C.COLOR_TRANSFER_ST2084 -> "\n#define OUTPUT_HDR\n"
+                C.COLOR_TRANSFER_HLG -> "\n#define OUTPUT_HDR\n#define OUTPUT_HLG\n"
+                else -> "\n"
+            }
+            val shader = source("common.glsl") + define + source("$key.glsl") + "\n" + source("finish.glsl")
+            Program(GlProgram(source("screen.vert"), shader), key).also {
+                if (it.nodes >= 0) ensureNodes()
+                programs.put(key, it)
+            }
+        }
+        fluid?.bind()
+        program.draw(width, height, time, options.style.presets[options.preset], audio, a, pulseAge, pulseStrength, fluid?.fraction ?: 0f)
+    }
+
+    fun stop() {
+        stopped = true
+        val done = CountDownLatch(1)
+        handler.post {
+            try {
+                Choreographer.getInstance().removeFrameCallback(this)
+                programs.evictAll()
+                if (nodes != 0) glDeleteTextures(1, intArrayOf(nodes), 0)
+                if (texture != 0) releaseScene()
+                runCatching { lens?.delete() }
+                runCatching { snow?.delete() }
+                for (fluid in fluids.values) fluid.close()
+                if (display != EGL14.EGL_NO_DISPLAY) {
+                    // This display is shared with Android's UI renderer.
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
+                    if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+                    EGL14.eglReleaseThread()
+                }
+            } finally {
+                thread.quitSafely()
+                done.countDown()
+            }
+        }
+        // SurfaceHolder requires rendering to finish before surfaceDestroyed returns.
+        done.await(800, TimeUnit.MILLISECONDS)
+    }
+
+    private class Program(val gl: GlProgram, val key: String) {
+        val nodes = gl.getUniformLocation("uNodes")
+        private val drift = gl.getUniformLocation("uDrift")
+        private val offsets = FloatArray(4)
+        private val resolution = gl.getUniformLocation("iResolution")
+        private val time = gl.getUniformLocation("iTime")
+        private val response = gl.getUniformLocation("uAudio")
+        private val stereo = gl.getUniformLocation("uStereo")
+        private val beat = gl.getUniformLocation("uBeat")
+        private val ripple = gl.getUniformLocation("uRipple")
+        private val liquid = gl.getUniformLocation("uLiquid")
+        private val previous = gl.getUniformLocation("uPrevious")
+        private val fraction = gl.getUniformLocation("uFraction")
+        private val tints = IntArray(3) { gl.getUniformLocation("uTints[$it]") }
+        private val grade = gl.getUniformLocation("uGrade")
+        private val night = gl.getUniformLocation("uNight")
+        private var colors: Appearance? = null
+        private val material = gl.getUniformLocation("uParams")
+        private val first = gl.getUniformLocation("uColorA")
+        private val second = gl.getUniformLocation("uColorB")
+        private val third = gl.getUniformLocation("uColorC")
+        private val fourth = gl.getUniformLocation("uColorD")
+        private var bound: VisualPreset? = null
+
+        private fun color(location: Int, rgb: Int) {
+            glUniform3f(location, (rgb shr 16) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
+        }
+
+        private fun bindTheme(a: Appearance) {
+            val p = a.palette
+            val v = a.visuals
+            glUniform1f(night, if (a.dark) 1f else 0f)
+            val hsv = FloatArray(3)
+            for ((i, rgb) in intArrayOf(p.start, p.accent, if (p.gradient == GradientMode.SOLID) p.start else p.end).withIndex()) {
+                Color.colorToHSV(rgb, hsv)
+                hsv[1] = minOf(.92f, 1.65f * hsv[1])
+                hsv[2] = 1f
+                color(tints[i], Color.HSVToColor(hsv) and 0xffffff)
+            }
+            val angle = Math.toRadians(v.hue.toDouble())
+            glUniform3f(grade, if (v.matchTheme) 1f else 0f, kotlin.math.cos(angle).toFloat(), kotlin.math.sin(angle).toFloat())
+            colors = a
+        }
+
+        fun draw(w: Int, h: Int, phase: Double, preset: VisualPreset, sound: FloatArray, a: Appearance, pulseAge: Float, pulseStrength: Float, blend: Float) {
+            gl.use()
+            if (key == "static") {
+                if (colors !== a) {
+                    val p = a.palette
+                    color(first, p.start)
+                    color(second, p.end)
+                    glUniform4f(material, p.gradient.ordinal.toFloat(), 0f, 0f, 0f)
+                    colors = a
+                }
+                glUniform2f(resolution, w.toFloat(), h.toFloat())
+                glDrawArrays(GL_TRIANGLES, 0, 3)
+                return
+            }
+            if (colors !== a) bindTheme(a)
+            if (bound !== preset) {
+                color(first, preset.first)
+                color(second, preset.second)
+                color(third, preset.third)
+                color(fourth, preset.fourth)
+                glUniform4f(material, preset.x, preset.y, preset.z, preset.w)
+                bound = preset
+            }
+            glUniform2f(resolution, w.toFloat(), h.toFloat())
+            val seconds = phase * preset.speed
+            if (nodes >= 0) glUniform1i(nodes, 4)
+            if (drift >= 0) {
+                SceneNoise.motion(key, seconds, offsets)
+                glUniform4fv(drift, 1, offsets, 0)
+            }
+            // With the drift separated, all remaining angular frequencies
+            // in these programs share this period (including finish.glsl).
+            val clock = when (key) {
+                "warp", "warp610" -> SceneNoise.wrap(seconds, 2 * Math.PI)
+                "aurora", "aurora610" -> SceneNoise.wrap(seconds, 200 * Math.PI)
+                "nebula" -> SceneNoise.wrap(seconds, 400 * Math.PI)
+                else -> seconds.toFloat()
+            }
+            glUniform1f(time, clock)
+            glUniform4f(response, sound[0], sound[1], sound[2], sound[3])
+            glUniform2f(stereo, sound[4], sound[5])
+            glUniform1f(beat, sound[6])
+            glUniform1i(liquid, 2)
+            glUniform1i(previous, 3)
+            glUniform1f(fraction, blend)
+            glUniform2f(ripple, pulseAge, (pulseStrength * a.visuals.response * .01f).coerceIn(0f, 1.3f))
+            glDrawArrays(GL_TRIANGLES, 0, 3)
+        }
+    }
+}

@@ -1,0 +1,144 @@
+package studio.audio
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+import kotlin.random.Random
+
+internal data class DiscoveryResult(
+    val state: TasteState, val picks: List<TastePick>, val eligible: Int,
+    val tried: Int, val added: Int, val errors: Int, val unmatched: Int,
+    val limited: Boolean = false
+)
+
+private data class Attempt(
+    val request: TasteSong, val radio: TasteRadio? = null,
+    val failed: Boolean = false, val pauseSeconds: Long = 0L
+)
+
+internal suspend fun YoutubeMusicMetadata.radio(seed: TasteSong, now: Long): TasteRadio? {
+    val hit = find(seed) ?: return null
+    val songs = related(hit.id).take(DISCOVERY_PAGE)
+    if (songs.isEmpty()) return null
+    // Keep the original local spelling for future cache lookups.
+    val resolved = seed.copy(id = hit.id, seconds = hit.seconds.takeIf { it > 0 } ?: seed.seconds)
+    return TasteRadio(resolved, songs, now)
+}
+
+/** A file without an artist never becomes a free-form network query. Only accept
+ * an unambiguous title + duration match already present in the local neighbourhood. */
+internal fun recoverArtists(local: List<TasteSeed>, radios: List<TasteRadio>): List<TasteSeed> {
+    if (radios.isEmpty() || local.none { it.song.author.isEmpty() }) return local
+    val artists = local.map { it.song.author }.toSet()
+    val indexed = radios.flatMap { it.tracks + it.seed }.groupBy { it.base }
+    return local.map { seed ->
+        val s = seed.song
+        if (s.author.isNotEmpty() || s.seconds <= 0 || s.base.length < 4) return@map seed
+        val matches = indexed[s.base].orEmpty().filter {
+            it.asCandidate && abs(it.seconds - s.seconds) <= 3 && it.work == s.work
+        }
+        val single = matches.map { it.author }.distinct().singleOrNull() ?: return@map seed
+        if (single !in artists && (s.base.length < 8 || matches.size < 2)) return@map seed
+        seed.copy(song = matches.minBy { abs(it.seconds - s.seconds) })
+    }
+}
+
+private suspend fun attempt(seed: TasteSong, fetch: suspend (TasteSong) -> TasteRadio?): Attempt {
+    return try {
+        withTimeoutOrNull(12_000L) { Attempt(seed, fetch(seed)) } ?: Attempt(seed, failed = true)
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: DiscoveryHttpError) {
+        val pause = when (error.code) {
+            401, 403, 429 -> (error.retrySeconds ?: 1_800L).coerceIn(60L, 86_400L)
+            503 -> (error.retrySeconds ?: 60L).coerceIn(1L, 86_400L)
+            else -> 0L
+        }
+        Attempt(seed, failed = true, pauseSeconds = pause)
+    } catch (_: Exception) {
+        Attempt(seed, failed = true)
+    }
+}
+
+/** Work on the caller's worker dispatcher. Only two requests can be in flight.
+ * A local reshuffle does not need a connection. A provider refusal stops the batch. */
+internal suspend fun discover(
+    saved: List<TasteSeed>,
+    state: TasteState,
+    now: Long = System.currentTimeMillis(),
+    variation: Long = Random.nextLong(),
+    limit: Int = DISCOVERY_PAGE,
+    loadLimit: Int? = null,
+    fetch: suspend (TasteSong) -> TasteRadio?
+): DiscoveryResult = coroutineScope {
+    val random = Random(variation)
+    val context = currentCoroutineContext()
+    val size = limit.coerceIn(1, DISCOVERY_PAGE)
+    val valid = state.radios.filter { now - it.collected in 0..DISCOVERY_EXPIRE }
+    val profile = TasteProfile(recoverArtists(saved, valid), state)
+    val cached = valid.filter(profile::usable)
+    val fresh = cached.filter { now - it.collected in 0..DISCOVERY_FRESH }
+    val seen = state.seen.toSet()
+    val available = fresh.asSequence().flatMap { it.tracks.take(15).asSequence() }
+        .filter { it.id !in seen && it.key !in seen && !profile.owns(it) }
+        .distinctBy { it.key }.take(3*size).count()
+    val likedSeed = state.positive.firstOrNull()
+    val blocked = state.retryAfter - now in 1..86_400_000L
+    val budget = if (blocked) 0 else loadLimit?.coerceIn(0, DISCOVERY_MAX_RADIOS) ?: when {
+        fresh.isEmpty() -> if (size > 20) 6 else 4
+        fresh.size < 3 -> 3 - fresh.size
+        likedSeed != null && fresh.none { it.seed.id == likedSeed.id } -> 1
+        available < size -> 3
+        state.round % 3 == 0L -> 1
+        else -> 0
+    }
+
+    val pending = if (budget == 0) mutableListOf() else
+        profile.plan(now, random, minOf(DISCOVERY_MAX_RADIOS, budget + 8)).toMutableList()
+    val results = ArrayList<Attempt>()
+    val covered = hashSetOf<String>()
+    var retryAfter = if (blocked) state.retryAfter else 0L
+    val start = System.nanoTime()
+    while (pending.isNotEmpty() && results.size < budget) {
+        context.ensureActive()
+        if (loadLimit == null && (System.nanoTime() - start) / 1_000_000L > 14_000L) break
+        val batch = mutableListOf<TasteSong>()
+        while (pending.isNotEmpty() && batch.size < 2 && results.size + batch.size < budget) {
+            // Prefer a new part of the library after observing the first few lists.
+            val i = pending.indexOfFirst { it.author !in covered || it.id == likedSeed?.id }
+            val seed = pending.removeAt(i.coerceAtLeast(0))
+            batch.add(seed)
+            covered.add(seed.author)
+        }
+        val completed = batch.map { seed -> async { attempt(seed, fetch) } }.awaitAll()
+        results += completed
+        val pause = completed.maxOf { it.pauseSeconds }
+        if (pause > 0L) {
+            retryAfter = now + pause * 1000L
+            break
+        }
+        if (completed.all { it.failed }) break
+        for (result in completed) {
+            result.radio?.tracks?.take(12)?.forEach { covered.add(it.author) }
+        }
+    }
+    context.ensureActive()
+    val added = results.mapNotNull { it.radio }.filter(profile::usable)
+    val pool = (added + cached).distinctBy { it.seed.key }.distinctBy { it.seed.id }.take(DISCOVERY_MAX_RADIOS)
+    val picks = profile.rank(pool, size, random) { context.ensureActive() }
+    val missing = results.filter { !it.failed && it.radio == null }
+    val misses = state.misses.filterValues { now - it in 0..DISCOVERY_MISS }.toMutableMap()
+    for (r in missing) misses[r.request.key] = now
+    for (r in added) misses.remove(r.seed.key)
+    val next = state.copy(
+        radios = pool, retryAfter = retryAfter,
+        misses = misses.entries.sortedByDescending { it.value }.take(50).associate { it.key to it.value }
+    ).withPicks(picks)
+    DiscoveryResult(next, picks, profile.eligibleCount, results.size, added.size, results.count { it.failed },
+        missing.size, retryAfter > now)
+}

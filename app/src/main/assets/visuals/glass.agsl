@@ -1,0 +1,87 @@
+// AndroidLiquidGlass, Copyright 2025 Kyant, Apache-2.0.
+// RoundedRectRefractionWithDispersion and DefaultHighlight adapted from this
+// app's glass.glsl. Sample the live scene in the UI render pass, in pixels.
+uniform shader scene;
+uniform float4 layoutDp;  // view width, height, corner radius (dp), panel count
+uniform float2 pixels;    // pixels per dp
+uniform float4 panels[16];
+uniform float2 clips[16];
+uniform float4 optics;    // refraction, dispersion, highlight strength, edge width
+
+float3 rgb(float2 coord) {
+    return float3(scene.eval(clamp(coord * pixels, float2(.5), layoutDp.xy * pixels - .5)).rgb);
+}
+
+half4 main(float2 point) {
+    float2 coord = point / pixels;
+    float4 pane = float4(0.);
+    // Constant indexing keeps this portable to GPUs without dynamic loops.
+    for (int i = 0; i < 16; ++i) {
+        if (float(i) < layoutDp.w && pane.z == 0. &&
+            coord.y >= clips[i].x && coord.y < clips[i].y &&
+            abs(coord.x - panels[i].x) <= panels[i].z &&
+            abs(coord.y - panels[i].y) <= panels[i].w) {
+            pane = panels[i];
+        }
+    }
+    if (pane.z <= 0.) return scene.eval(point);
+    float2 center = pane.xy;
+    float2 p = coord - center;
+    float2 h = pane.zw;
+    float halfMin = min(h.x, h.y);
+    float width = max(.01, min(optics.w, halfMin * .96));
+    float2 normal;
+    float depth;
+    if (2. * h.x >= layoutDp.x - .1) {
+        // A bar only has one exposed edge. Its normal never flips halfway.
+        normal = float2(0., center.y < .5 * layoutDp.y ? 1. : -1.);
+        depth = h.y - normal.y * p.y;
+    } else {
+        float2 side = h - abs(p);
+        float radius = min(layoutDp.z, halfMin);
+        float2 corner = max(float2(radius) - side, float2(0.));
+        float radial = length(corner);
+        float nearest = min(side.x, side.y);
+        float exact = max(radius, nearest) - radial;
+        if (exact < 0. || exact >= width) return scene.eval(point);
+
+        // Preserve the real rounded silhouette. Further inside, replace the
+        // nearest-side switch by a smooth minimum and one continuous normal.
+        float k = max(.75, min(.45 * width, .42 * (side.x + side.y)));
+        float delta = side.y - side.x;
+        float reach = max(0., k - abs(delta));
+        float rounded = nearest - (.25 * reach * reach) / k;
+        float spanK = min(max(14., width * .8), 26. + .5 * (side.x + side.y));
+        float alongX = smoothstep(-spanK, spanK, delta);
+        float2 soft = float2(alongX, 1. - alongX);
+        float arc = smoothstep(0., max(.75, radius * .72), radial);
+        float2 outward = mix(soft, corner / max(radial, .0001), arc * smoothstep(0., 12., radius));
+        normal = sign(p) * normalize(outward) * smoothstep(float2(0.), float2(1.25), abs(p));
+        float inner = 1. - smoothstep(.55 * width, width, exact);
+        depth = mix(exact, rounded, (1. - arc) * inner);
+    }
+    if (depth >= width) return scene.eval(point);
+    // A wide rim changes the reach, never the clear center. The same
+    // decreasing curve drives both bending and physical channel separation.
+    float t = clamp(depth / width, 0., 1.);
+    float edge = (1. - t) * (1. - t) / (1. + 2.45 * t);
+    float bend = 36. * optics.x * edge;
+    float split = optics.y * (12. + 7. * optics.x) * edge * (.6 + .4 * edge);
+
+    // Gently compress offsets near the edge of the display instead of
+    // stretching a single texel or wrapping it onto the opposite side.
+    float2 room = mix(coord, layoutDp.xy - coord, step(float2(0.), normal));
+    float2 span = abs(normal) * (bend + split) / max(room - .5 / pixels, float2(.01));
+    float extent = max(span.x, span.y);
+    float ratio = extent * extent;
+    float2 axis = normal * inversesqrt(sqrt(1. + ratio * ratio));
+    float2 sampleDp = coord + axis * bend;
+    float3 color = rgb(sampleDp);
+    if (split > .001) {
+        color.r = rgb(sampleDp + axis * split).r;
+        color.b = rgb(sampleDp - axis * split).b;
+    }
+    float light = abs(dot(normal, float2(-.57, -.82)));
+    float rim = optics.z * light * light * edge * exp(-1.3 * max(depth, 0.));
+    return half4(min(float3(1.), color + rim), 1.);
+}

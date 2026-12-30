@@ -1,0 +1,44 @@
+Audio Studio — background effects and fonts
+
+WebGL Fluid Simulation, Copyright (c) 2017 Pavel Dobryakov. MIT (Pavel-Fluid.txt).
+https://github.com/PavelDoGreat/WebGL-Fluid-Simulation
+a2d292931f19d9b3b9f564e23e6c32729d2121c3
+Fluid solver passes are adapted for the GLES renderer and driven by post-DSP audio.
+
+AndroidLiquidGlass, Copyright 2025 Kyant. Apache-2.0 (Paper-Shaders.txt).
+https://github.com/Kyant0/AndroidLiquidGlass
+28df770f7a7b4e5aec58b3a27e4e242c72739625
+Rounded rectangle refraction with chromatic dispersion and edge highlights
+adapted to the GLES scene in glass.glsl and to UI rendering in glass.agsl.
+
+The following projects are included as modified source or bundled resources:
+
+Butterchurn, Jordan Berg. MIT (Butterchurn.txt).
+https://github.com/jberg/butterchurn
+fbac2f6bab62fd9c6a50ebbeb29359c5eb05903e
+AudioLevels is adapted to the app's stereo FFT and post-processing PCM stream.
+
+Powered by Paper Shaders: https://shaders.paper.design
+https://github.com/paper-design/shaders
+6a745ab08e96aadab785e52923bab84d41a5f9fe
+Apache License 2.0 (Paper-Shaders.txt, Paper-NOTICE.txt).
+Liquid Metal, Waves, Mesh Gradient, Warp and shader utilities are adapted
+to mobile OpenGL ES, audio-controlled uniforms and local presets.
+Simplex noise: Ashima Arts and Stefan Gustavson (WebGL-Noise.txt).
+
+Shabon FX, Wrennly. MIT (Shabon-FX.txt).
+b1cf129c3b1ee4103d5d2548957962c7c27f0be9
+LiquidMetalBlob, GalaxySpiral, EventHorizon, WaterCaustics, AuroraWaves,
+PlasmaWave and ParticleField use local palettes, portrait
+coordinates and reactive light, motion and stereo controls.
+
+AndroidX Media3, The Android Open Source Project.
+https://github.com/androidx/media/tree/1.6.1
+Apache License 2.0 (license text in Paper-Shaders.txt).
+The modified PQ output function in finish.glsl is based on
+libraries/effect/src/main/assets/shaders/fragment_shader_oetf_es3.glsl.
+
+Fonts: Google Fonts, https://github.com/google/fonts
+d50d12f162efc7bde4ce60f64b03949c56c9f317
+Monocraft v4.2.1, https://github.com/IdreesInc/Monocraft
+Each family's copyright and SIL Open Font License are in licenses/fonts/.

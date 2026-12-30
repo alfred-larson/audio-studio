@@ -1,0 +1,184 @@
+package studio.audio
+
+import java.io.Closeable
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.*
+
+internal const val MIN_CUT_FRAMES = 240L
+
+/** Frame indices are always in the original stereo source. End is exclusive. */
+internal data class CutRange(val start: Long, val end: Long) {
+    val length get() = end - start
+    fun edge(left: Boolean) = if (left) start else end
+
+    fun at(left: Boolean, value: Long, total: Long): CutRange {
+        val min = minOf(MIN_CUT_FRAMES, total)
+        return if (left) copy(start = value.coerceIn(0, end - min))
+            else copy(end = value.coerceIn(start + min, total))
+    }
+}
+
+/** A small stereo window for the cut inspector, shared by gestures and drawing. */
+internal class StereoWindow(val start: Long, val pcm: FloatArray) {
+    val count = pcm.size / 2
+    val scale = .95f / pcm.fold(.015f) { top, sample -> max(top, abs(sample)) }
+
+    fun frame(position: Double): Long = start + (count * position.coerceIn(0.0, 1.0)).roundToLong()
+}
+
+internal enum class EdgeAction { TRIM, QUIET, JOIN }
+
+/**
+ * Works on the editor's local little-endian float file only. The quiet scan
+ * reads blocks from both ends, stops at the first audible sample in either
+ * channel, and never modifies a file. Peak-based tests preserve short attacks
+ * and antiphase stereo. No allocation proportional to track length.
+ */
+internal class PrecisionCut(path: File, private val frames: Long) : Closeable {
+    private val source = RandomAccessFile(path, "r")
+    private val chunk = 8192
+    private val bytes = ByteArray(chunk * 8)
+    private val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+
+    init {
+        if (frames !in 1..Long.MAX_VALUE / 8 || source.length() != frames * 8) {
+            source.close()
+            error(localText("Не удалось прочитать запись", "Couldn’t read this recording", "Не вдалося прочитати запис"))
+        }
+    }
+
+    override fun close() { source.close() }
+
+    private fun read(start: Long, count: Int, buffer: FloatArray, offset: Int = 0) {
+        require(start >= 0 && count >= 0 && start + count <= frames)
+        source.seek(start * 8)
+        var copied = 0
+        while (copied < count) {
+            val n = min(chunk, count - copied)
+            source.readFully(bytes, 0, n * 8)
+            floats.position(0)
+            floats.get(buffer, offset + copied * 2, n * 2)
+            copied += n
+        }
+        for (i in offset until offset + 2 * count) {
+            val value = buffer[i]
+            buffer[i] = if (value.isFinite()) value.coerceIn(-16f, 16f) else 0f
+        }
+    }
+
+    fun window(center: Long, span: Int): StereoWindow {
+        require(span in 2..SAMPLE_RATE * 2)
+        val count = minOf(span.toLong(), frames).toInt()
+        val start = (center.coerceIn(0L, frames) - count / 2).coerceIn(0L, frames - count)
+        val sample = FloatArray(count * 2)
+        read(start, count, sample)
+        return StereoWindow(start, sample)
+    }
+
+    fun adjust(
+        range: CutRange, action: EdgeAction, threshold: Int = -48, paddingMs: Int = 16,
+        checkActive: () -> Unit = {}
+    ): CutRange? {
+        require(range.start >= 0 && range.end <= frames && range.length >= minOf(MIN_CUT_FRAMES, frames))
+        checkActive()
+        return when (action) {
+            EdgeAction.TRIM -> trim(range, threshold, paddingMs, checkActive)
+            EdgeAction.QUIET -> quiet(range)
+            EdgeAction.JOIN -> join(range, checkActive)
+        }
+    }
+
+    private fun trim(range: CutRange, db: Int, paddingMs: Int, checkActive: () -> Unit): CutRange? {
+        require(db in -90..-6 && paddingMs in 0..500)
+        val threshold = 10.0.pow(db / 20.0).toFloat()
+        val samples = FloatArray(chunk * 2)
+        fun edge(left: Boolean): Long? {
+            var progress = 0L
+            while (progress < range.length) {
+                checkActive()
+                val count = minOf(chunk.toLong(), range.length - progress).toInt()
+                val start = if (left) range.start + progress else range.end - progress - count
+                read(start, count, samples)
+                for (i in 0 until count) {
+                    val pos = if (left) i else count - 1 - i
+                    val loud = max(abs(samples[pos * 2]), abs(samples[pos * 2 + 1]))
+                    if (loud >= threshold) return start + pos
+                }
+                progress += count
+            }
+            return null
+        }
+        val pad = SAMPLE_RATE * paddingMs / 1000
+        val first = edge(true) ?: return null
+        val last = edge(false) ?: return null
+        val length = (last + 1 - first + 2 * pad).coerceIn(minOf(MIN_CUT_FRAMES, range.length), range.length)
+        val start = (first - (length - (last + 1 - first)) / 2).coerceIn(range.start, range.end - length)
+        // If only one side has silence do not transfer the unused pad to the
+        // other side, except when the clip would be shorter than five ms.
+        val a = maxOf(range.start, first - pad)
+        val b = minOf(range.end, last + 1 + pad)
+        return if (b - a >= MIN_CUT_FRAMES) CutRange(a, b) else CutRange(start, start + length)
+    }
+
+    private fun quiet(range: CutRange): CutRange {
+        val limit = minOf((range.length - MIN_CUT_FRAMES) / 2, SAMPLE_RATE / 200L).toInt()
+        if (limit <= 0) return range
+        val span = limit + 1
+        val sound = FloatArray(2 * span)
+        fun choice(left: Boolean): Int {
+            read(if (left) range.start else range.end - span, span, sound)
+            var best = Double.POSITIVE_INFINITY
+            var offset = 0
+            for (shift in 0..limit) {
+                val pos = 2 * if (left) shift else limit - shift
+                val peak = max(abs(sound[pos]), abs(sound[pos + 1])).toDouble()
+                val cost = peak * peak + 1e-8 * shift / limit
+                if (cost < best) {
+                    best = cost
+                    offset = shift
+                }
+            }
+            return offset
+        }
+        return CutRange(range.start + choice(true), range.end - choice(false))
+    }
+
+    /** Compare the value and first difference across a prospective loop seam
+     * on both channels. A pure zero crossing on one channel can still click
+     * on the other. Search at most three ms inward at either edge. */
+    private fun join(range: CutRange, checkActive: () -> Unit): CutRange {
+        val limit = minOf((range.length - MIN_CUT_FRAMES) / 2, SAMPLE_RATE * 3 / 1000L).toInt()
+        if (limit <= 0) return range
+        val size = limit + 2
+        val left = FloatArray(2 * size)
+        val right = FloatArray(2 * size)
+        read(range.start, size, left)
+        read(range.end - size, size, right)
+        var best = Double.POSITIVE_INFINITY
+        var a = 0
+        var b = 0
+        for (i in 0..limit) {
+            if (i % 16 == 0) checkActive()
+            for (j in 0..limit) {
+                var cost = 1e-7 * (i + j) / limit
+                for (ch in 0..1) {
+                    val x = i * 2 + ch
+                    val y = (size - j - 1) * 2 + ch
+                    val step = (left[x] - right[y]).toDouble()
+                    val prior = step - (right[y] - right[y - 2])
+                    val next = step - (left[x + 2] - left[x])
+                    cost += prior * prior + next * next + step * step * .01
+                }
+                if (cost < best) {
+                    best = cost
+                    a = i
+                    b = j
+                }
+            }
+        }
+        return CutRange(range.start + a, range.end - b)
+    }
+}
