@@ -33,7 +33,9 @@ internal sealed interface OnlineTrack {
 internal data class SiteTrack(
     override val site: SearchSite, val id: Long, override val title: String, override val artist: String,
     override val page: String, val artwork: String?, val detail: String,
-    override val duration: Int = 0, val bandId: Long? = null
+    override val duration: Int = 0, val bandId: Long? = null,
+    val previewOnly: Boolean = false,
+    val needsSupport: Boolean = false
 ) : OnlineTrack {
     override val key get() = "${site.name}/$id"
     override val thumbnail get() = artwork
@@ -57,7 +59,7 @@ private fun JSONObject.caption(key: String) = (opt(key) as? String).orEmpty().tr
     .take(300).replace('\n', ' ').replace('\r', ' ')
 
 // Never forward service API URLs, tracking parameters or private sharing tokens to an intent.
-private fun String.publicUrl(domain: String, track: Boolean = false): String? {
+internal fun String.publicUrl(domain: String, track: Boolean = false): String? {
     val url = toHttpUrlOrNull() ?: return null
     if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
     if (url.host != domain && !url.host.endsWith(".$domain")) return null
@@ -97,7 +99,8 @@ internal fun soundCloudPage(response: JSONObject, offset: Int): SitePage {
         val date = row.optLong("timestamp").takeIf { it in 1..253402300799L }
             ?.let { dateFormat.format(Instant.ofEpochSecond(it)) }
         SiteTrack(SearchSite.SOUNDCLOUD, id, title, row.caption("uploader").ifEmpty { row.caption("artist") },
-            url, artwork, listOfNotNull(length, date).joinToString("  ·  "), duration = seconds)
+            url, artwork, listOfNotNull(length, date).joinToString("  ·  "), duration = seconds,
+            previewOnly = row.optBoolean("studio_preview"))
     }
     val next = if (entries.length() >= SOUNDCLOUD_PAGE_SIZE) offset + entries.length() else null
     return SitePage(rows, next)
@@ -111,15 +114,17 @@ internal fun bandcampPage(response: JSONObject): SitePage {
         val url = row.optString("item_url_path").publicUrl("bandcamp.com", track = true) ?: return@tracks null
         // The search response can omit the album-art prefix in img and return
         // a 404. Album artwork uses a zero-padded ID and the 150 px size.
-        val art = row.optLong("art_id").takeIf { it > 0 }?.let {
-            "https://f4.bcbits.com/img/a${it.toString().padStart(10, '0')}_7.jpg"
-        } ?: row.optString("img").publicUrl("bcbits.com")
+        val art = bandcampArtwork(row.optLong("art_id")) ?: row.optString("img").publicUrl("bcbits.com")
         val bandId = row.optString("band_id").toLongOrNull()?.takeIf { it > 0 } ?: return@tracks null
         SiteTrack(SearchSite.BANDCAMP, id, title, row.caption("band_name"), url, art,
             row.caption("album_name").takeUnless { it == title }.orEmpty(), bandId = bandId)
     }
     // full_page returns a single ranked batch. There is no continuation token.
     return SitePage(tracks)
+}
+
+internal fun bandcampArtwork(id: Long) = id.takeIf { it > 0 }?.let {
+    "https://f4.bcbits.com/img/a${it.toString().padStart(10, '0')}_7.jpg"
 }
 
 internal object BandcampSearch {

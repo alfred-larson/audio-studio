@@ -15,6 +15,7 @@ private val collab = Regex("""(?i)\s+(?:ft\.?|feat\.?|featuring|x|&|with|w/)\s+"
 private val ordinal = Regex("""(?i)^(?:\d{1,3}[.)]\s+|s\d{1,2}\s*e\d{1,3}\s+|\d{1,2}\s+-\s+(?=.*\s+-\s+))""")
 private val guest = Regex("""(?i)\s*\(w/?\s+[^()]+\)$""")
 private val trailingTags = Regex("""(?:\s+#[^\s#]{2,}){2,}\s*$""")
+private val releaseBanner = Regex("""(?i)\s+out now (?:on|in) (?:spotify|soundcloud|all platforms)[!.\s]*$""")
 private val videoVariant = Regex("""(?i)\s*[(\[][^\])]{0,80}(?:edit|version|flip|versus|\bvs\.?|rework)[^\])]*[)\]]""")
 private val dangerousInput = Regex("""(?i)(?:[\p{Cc}]|://|(?:https?|content|file|ftp):|(?:^|[\s?&])(?:token|access_token|key|auth|userid|signature)=|\\\\)""")
 private val topic = Regex("""(?i)\s+[-–—]\s+topic$""")
@@ -33,7 +34,10 @@ private fun credit(value: String) = value.trim().replace(topic,"").trim()
 private fun unknown(value: String) = value.isEmpty() || value.equals("<unknown>",true) ||
     value.equals("unknown artist",true) || value.equals("YouTube",true) || value.equals("Various Artists",true)
 
-internal data class TasteSong(val artist: String, val title: String, val seconds: Int = 0, val id: String = "") {
+internal data class TasteSong(
+    val artist: String, val title: String, val seconds: Int = 0, val id: String = "",
+    val listing: SiteTrack? = null
+) {
     val author = tasteKey(credit(artist).split(collab,2).first())
     val work = tasteKey(title)
     val base = baseTitle(title).ifBlank { work }
@@ -42,16 +46,21 @@ internal data class TasteSong(val artist: String, val title: String, val seconds
     val canQuery = !unknown(artist) && artist.length in 2..75 && title.length in 2..125 &&
         author.isNotBlank() && work.length >= 2 && author != work && (seconds == 0 || seconds in 32..900) && !badSource.containsMatchIn(query) &&
         author.any(Char::isLetter) && !query.any(Char::isISOControl)
-    val asCandidate = id.matches(discoveryVideoId) && work.isNotEmpty() && !unknown(artist) &&
+    val resolved = if (listing == null) id.matches(discoveryVideoId) else
+        id == listing.key && listing.id > 0 && (listing.site == SearchSite.SOUNDCLOUD ||
+            listing.site == SearchSite.BANDCAMP && (listing.bandId ?: 0) > 0)
+    val asCandidate = resolved && work.isNotEmpty() && !unknown(artist) &&
         seconds in 35..610 && title.length in 1..160 && !noMusic.containsMatchIn(title) && !noMusic.containsMatchIn(artist) &&
         !title.contains("://") && !artist.contains("://") && author.isNotBlank() &&
         !title.any(Char::isISOControl) && !artist.any(Char::isISOControl) && artist.length in 1..110
 }
 
-internal data class TasteSeed(val song: TasteSong, val liked: Boolean = false, val recent: Int = -1)
+internal data class TasteSeed(
+    val song: TasteSong, val liked: Boolean = false, val recent: Int = -1, val origin: CatalogOrigin? = null
+)
 internal data class TasteInput(
     val name: String, val artist: String = "", val taggedTitle: String = "", val seconds: Int = 0,
-    val liked: Boolean = false, val recent: Int = -1
+    val liked: Boolean = false, val recent: Int = -1, val origin: CatalogOrigin? = null
 )
 
 private fun splitTitle(title: String): List<String> {
@@ -114,30 +123,44 @@ internal fun tasteInputs(inputs: List<TasteInput>, checkActive: () -> Unit = {})
             old==null || old.recent<0 -> item.recent
             else -> minOf(item.recent,old.recent)}
         distinct[song.key]=TasteSeed(if(old!=null && old.song.seconds>0) old.song else song,
-            old?.liked==true || item.liked,recent)
+            old?.liked==true || item.liked, recent, item.origin ?: old?.origin)
     }
     return distinct.values.toList()
 }
 
-internal fun youtubeMusicSong(artist:String,title:String,seconds:Int,id:String,official:Boolean): TasteSong {
-    val cleanTitle=clean(title).replace(trailingTags, "")
+internal fun youtubeMusicSong(artist:String,title:String,seconds:Int,id:String,official:Boolean) =
+    catalogSong(artist, title, seconds, id, official)
+
+internal fun catalogSong(artist:String,title:String,seconds:Int,id:String,official:Boolean): TasteSong {
+    // Underscores and emoticons are part of catalogue titles, unlike file-name separators.
+    val cleanTitle = title.take(260).replace(labels, " ").replace(space, " ").trim()
+        .replace(trailingTags, "").replace(releaseBanner, "").replace(topic, "").trim()
     return cleanPair(cleanTitle,artist.take(100),seconds,id,official,false)
 }
 
 internal fun matchingVideo(seed:TasteSong, options:List<TasteSong>): TasteSong? {
     if(seed.id.matches(discoveryVideoId))return seed
+    return matchingRecording(seed, options.filter { it.id.matches(discoveryVideoId) })
+}
+
+internal fun matchingRecording(seed: TasteSong, options: List<TasteSong>): TasteSong? {
     return options.mapNotNull { option ->
-        if(!option.id.matches(discoveryVideoId))return@mapNotNull null
+        if (!option.resolved) return@mapNotNull null
         val artist=option.author
         val exact=seed.work==option.work && seed.author==artist
         val flipped=seed.work==artist && seed.author==option.work
         val same=seed.author==artist && seed.base==option.base && seed.base.length>=3
         val joined=tasteKey(seed.query)==tasteKey(option.title)
         if(!exact && !flipped && !same && !joined)return@mapNotNull null
-        val gap=if(seed.seconds>0 && option.seconds>0) abs(seed.seconds-option.seconds) else null
-        if(gap!=null && gap>maxOf(9,seed.seconds/10))return@mapNotNull null
+        val gap = durationGap(seed.seconds, option.seconds)
+        if (!matchesLength(seed.seconds, gap)) return@mapNotNull null
         val score=(if(exact) 100 else if(flipped) 96 else if(joined) 86 else 65) +
             (if (gap==null) 0 else 13-minOf(gap,13)) - (if(noMusic.containsMatchIn(option.title)) 26 else 0)
         option to score
     }.maxByOrNull { it.second }?.first
 }
+
+internal fun durationGap(seed: Int, candidate: Int) =
+    if (seed > 0 && candidate > 0) abs(seed - candidate) else null
+
+internal fun matchesLength(seconds: Int, gap: Int?) = gap == null || gap <= maxOf(9, seconds / 10)

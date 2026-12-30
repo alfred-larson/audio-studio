@@ -14,6 +14,13 @@ internal const val DISCOVERY_EXPIRE = 7L * 24L * 3_600_000L
 internal data class TasteRadio(val seed: TasteSong, val tracks: List<TasteSong>, val collected: Long)
 internal data class TastePick(val song: TasteSong, val reason: TasteSong, val sources: Int)
 
+/** Give each service a distinct preview while retaining the complete native lists. */
+internal fun previewPicks(picks: List<TastePick>, previous: Set<String>, count: Int): List<TastePick> {
+    val fresh = picks.asSequence().filterNot { it.song.key in previous }.take(count).toList()
+    if (fresh.size == count) return fresh
+    return fresh + picks.asSequence().filter { it.song.key in previous }.take(count - fresh.size)
+}
+
 internal data class TasteState(
     val radios: List<TasteRadio> = emptyList(),
     val seen: List<String> = emptyList(),
@@ -23,7 +30,8 @@ internal data class TasteState(
     val round: Long = 0L,
     val misses: Map<String, Long> = emptyMap(),
     val retryAfter: Long = 0L,
-    val known: List<TasteSong> = emptyList()
+    val known: List<TasteSong> = emptyList(),
+    val preparedAt: Long = 0L
 ) {
     fun vote(track: TasteSong, value: Int): TasteState {
         fun adjust(list: List<TasteSong>, add: Boolean, limit: Int): List<TasteSong> {
@@ -43,13 +51,20 @@ internal data class TasteState(
         val showing = next.take(DISCOVERY_PAGE)
         return copy(
             seen = (showing.flatMap { it.song.signatures() } + seen).distinct().take(900),
-            picks = showing, round = round + 1
+            picks = showing, round = round + 1, preparedAt = 0L
         )
     }
 
     fun alreadyKnown(song: TasteSong) = known.any { it.id == song.id || it.key == song.key }
     fun hidden(song: TasteSong) = alreadyKnown(song) || negative.any { it.id == song.id || it.key == song.key }
     fun liked(song: TasteSong) = positive.any { it.id == song.id || it.key == song.key }
+
+    // A background mix is only counted as seen once it actually reaches the screen.
+    fun prepared(result: DiscoveryResult, now: Long): TasteState =
+        if (result.picks.isEmpty()) result.state
+        else result.state.copy(seen = seen, round = round, preparedAt = now)
+
+    fun opened() = if (preparedAt == 0L) this else withPicks(picks)
 }
 
 private fun TasteSong.signatures(): List<String> =
@@ -62,7 +77,9 @@ private class ArtistPreference(tracks: List<TasteSeed>) {
 
 private fun TasteSeed.recency() = if (recent < 0) 0.0 else 1.20 / (1.0 + recent * .115)
 
-internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteState) {
+internal class TasteProfile(
+    saved: List<TasteSeed>, private val state: TasteState, peers: List<TasteRadio> = emptyList()
+) {
     private val seeds = (state.positive.map { TasteSeed(it, true) } + saved).distinctBy { it.song.key }
     // A known track is excluded without voting for or against its artist.
     private val forbidden = seeds.map { it.song } + state.negative + state.known
@@ -71,8 +88,23 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
     private val titles = forbidden.filter { it.base.length >= 5 || it.author.isEmpty() }.map { it.base }.toSet()
     private val friends = seeds.filter { it.song.author.isNotBlank() }.groupBy { it.song.author }
         .mapValues { ArtistPreference(it.value) }
-    private val eligible = seeds.filter { it.song.canQuery || it.song.id.matches(discoveryVideoId) }
+    private val eligible = seeds.filter { it.song.canQuery || it.song.resolved }
     private val byKey = eligible.associateBy { it.song.key }
+    // A second enabled catalogue can confirm a track from the same listening history.
+    // These are local ranking signals only. They are never added to search terms.
+    private val corroboration by lazy {
+        val tracks = hashSetOf<String>()
+        val artists = hashSetOf<String>()
+        for (radio in peers) {
+            if (radio.seed.key !in byKey) continue
+            for (song in radio.tracks.take(20)) {
+                if (!song.asCandidate || song.listing?.needsSupport == true) continue
+                tracks += song.key
+                artists += song.author
+            }
+        }
+        tracks to artists
+    }
     private val rejectedArtists = state.negative.groupingBy { it.author }.eachCount()
     private val positive = state.positive.map { it.id }.toSet()
     private val negative = state.negative.map { it.id }.toSet()
@@ -120,7 +152,7 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
         val good = radio.tracks.count { it.id in positive }
         val bad = radio.tracks.count { it.id in negative }
         return affinity(anchor) * .38 + minOf(.6, ln(1.0 + links.size) * .32) +
-            minOf(.80, ln(1.0 + knownTracks) * .42) +
+            minOf(1.15, ln(1.0 + knownTracks) * .56) +
             minOf(1.5, good * .6) - minOf(2.0, bad * .65)
     }
 
@@ -159,7 +191,9 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
         }
         return pool.values.mapNotNull { c ->
             val s = c.song
-            val close = c.links.filter { it.close }
+            val otherTrack = s.key in corroboration.first
+            val otherArtist = s.author in corroboration.second
+            val close = c.links.filter { it.close || (otherTrack && it.position < 22) }
             if (close.isEmpty()) return@mapNotNull null
             val top = close.maxBy { it.score }
             val support = c.links.distinctBy { it.seed.author }.size
@@ -169,19 +203,27 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
             // Many weak appearances in unrelated queues should not overwhelm a close match.
             val artist = friends[s.author]
             val peerSupport = supportByArtist.getValue(s.author)
+            if (s.listing?.needsSupport == true && artist == null && support < 2 && peerSupport == 0.0 && !otherTrack && !otherArtist) {
+                return@mapNotNull null
+            }
             val familiar = if (artist == null) peerSupport else
                 1.10 + minOf(1.65, artist.affinity * .95) + peerSupport * .36
             // One isolated saved track is weaker evidence for an unfamiliar
             // artist than a recurring source or an explicit listening signal.
             val start = byKey.getValue(top.seed.key)
             val strong = start.liked || start.recent >= 0 || (friends[top.seed.author]?.strength ?: 0.0) >= 1.0
-            val confirmed = strong || c.links.size > 1 || s.author in friends
+            val confirmed = strong || c.links.size > 1 || s.author in friends || otherTrack || otherArtist
             val discovery = when {
                 strong -> 1.0
                 confirmed -> .68
                 else -> .30
             }
-            val score = top.score + ln(1.0 + strength) * 1.75 +
+            val corroborated = when {
+                otherTrack -> 1.65
+                otherArtist && artist == null -> .90
+                else -> 0.0
+            }
+            val score = top.score + corroborated + ln(1.0 + strength) * 2.10 +
                 ln(support.toDouble()) * .84 - ln(across.toDouble()) * .96 + familiar -
                 (if (confirmed) 0.0 else .7) -
                 (if (s.author in rejectedArtists) 1.7 else 0.0) + random.nextDouble() * .52
@@ -193,7 +235,12 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
 
     fun rank(radios: List<TasteRadio>, limit: Int, random: Random, checkActive: () -> Unit = {}): List<TastePick> {
         checkActive()
-        val relevant = radios.filter(::usable).distinctBy { it.seed.id }.take(DISCOVERY_MAX_RADIOS)
+        // Several seeds can resolve to exactly the same queue. Counting its
+        // opening tracks once prevents a repeated list crowding out other music.
+        val heads = hashSetOf<List<String>>()
+        val relevant = radios.asSequence().filter(::usable).distinctBy { it.seed.id }
+            .filter { it.tracks.size < 8 || heads.add(it.tracks.take(12).map { track -> track.key }.sorted()) }
+            .take(DISCOVERY_MAX_RADIOS).toList()
         val variety = DiscoveryVariety(relevant)
         val all = options(relevant, variety, random, checkActive)
         val fresh = all.filterNot { it.prior }
@@ -230,8 +277,8 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
             val best = pool.maxBy(::value)
             pool.remove(best)
             val song = best.pick.song
-            val artistLimit = if ((friends[song.author]?.strength ?: 0.0) >= 1.30) 4 else 2
-            if ((byArtist[song.author] ?: 0) >= artistLimit && byArtist.size > 1) continue
+            val artistLimit = if ((friends[song.author]?.strength ?: 0.0) >= 1.0) 4 else 2
+            if ((byArtist[song.author] ?: 0) >= artistLimit) continue
             if (!works.add(song.base)) continue
             byArtist[song.author] = (byArtist[song.author] ?: 0) + 1
             byGroup[best.group] = (byGroup[best.group] ?: 0) + 1
@@ -250,8 +297,8 @@ internal class TasteProfile(saved: List<TasteSeed>, private val state: TasteStat
                 val artist = o.pick.song.author
                 o.score - (byArtist[artist] ?: 0) * 2.1 -
                     (bySource[o.pick.reason.author] ?: 0) * o.sourceCost -
-                    variety.penalty(o.group) * .35 -
-                    (if (o.familiar && familiar * 2 > result.size) 6.0 else 0.0) -
+                    minOf(6.5, variety.penalty(o.group) * .24) -
+                    (if (o.familiar && familiar * 2 > result.size) 4.65 else 0.0) -
                     (if (result.lastOrNull()?.song?.author == artist) 8.0 else 0.0)
             }
             chosen.remove(choice)

@@ -27,7 +27,8 @@ internal fun discoveryLibrary(
         input += TasteInput(
             if (fromName) originalName else track.name, track.artist,
             if (fromName) "" else track.tagTitle, track.seconds,
-            liked = track.uri in likes, recent = played[track.uri] ?: -1
+            liked = track.uri in likes, recent = played[track.uri] ?: -1,
+            origin = track.catalogOrigin?.takeIf { track.online }
         )
     }
     for ((i, track) in book.tracks.withIndex()) {

@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 
-internal class DiscoveryHttpError(val code: Int, val retrySeconds: Long? = null) : IOException("YouTube Music HTTP $code")
+internal class DiscoveryHttpError(val code: Int, val retrySeconds: Long? = null) : IOException("Catalog HTTP $code")
 
 /** Public catalog metadata only. No account, cookies, audio, recommendations history or file paths. */
 internal class YoutubeMusicMetadata(

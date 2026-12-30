@@ -7,6 +7,7 @@ uniform float2 pixels;    // pixels per dp
 uniform float4 panels[16];
 uniform float2 clips[16];
 uniform float4 optics;    // refraction, dispersion, highlight strength, edge width
+uniform float masked;     // composite only the panel interiors over the sharp scene
 
 float3 rgb(float2 coord) {
     return float3(scene.eval(clamp(coord * pixels, float2(.5), layoutDp.xy * pixels - .5)).rgb);
@@ -24,7 +25,7 @@ half4 main(float2 point) {
             pane = panels[i];
         }
     }
-    if (pane.z <= 0.) return scene.eval(point);
+    if (pane.z <= 0.) return masked > 0. ? half4(0.) : scene.eval(point);
     float2 center = pane.xy;
     float2 p = coord - center;
     float2 h = pane.zw;
@@ -43,7 +44,8 @@ half4 main(float2 point) {
         float radial = length(corner);
         float nearest = min(side.x, side.y);
         float exact = max(radius, nearest) - radial;
-        if (exact < 0. || exact >= width) return scene.eval(point);
+        if (exact < 0.) return masked > 0. ? half4(0.) : scene.eval(point);
+        if (exact >= width || optics.w == 0.) return scene.eval(point);
 
         // Preserve the real rounded silhouette. Further inside, replace the
         // nearest-side switch by a smooth minimum and one continuous normal.
@@ -60,7 +62,7 @@ half4 main(float2 point) {
         float inner = 1. - smoothstep(.55 * width, width, exact);
         depth = mix(exact, rounded, (1. - arc) * inner);
     }
-    if (depth >= width) return scene.eval(point);
+    if (depth >= width || optics.w == 0.) return scene.eval(point);
     // A wide rim changes the reach, never the clear center. The same
     // decreasing curve drives both bending and physical channel separation.
     float t = clamp(depth / width, 0., 1.);

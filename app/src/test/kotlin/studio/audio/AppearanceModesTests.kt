@@ -5,6 +5,30 @@ import java.lang.reflect.Proxy
 import org.junit.Test
 
 class AppearanceModesTests {
+    @Test fun panelBlurIsOptionalAndIndependentOfLiquidGlass() {
+        val bank = preferences()
+        val store = AppearanceStore(bank)
+        val original = store.load()
+        check(original.panelBlur == 0 && original.blurDp == 0f)
+        val plain = original.copy(liquidGlass = false)
+        check(!plain.panelEffects)
+        for (glass in listOf(false, true)) {
+            val edited = original.copy(panelBlur = 73, liquidGlass = glass)
+            store.save(edited)
+            check(store.load() == edited && edited.panelEffects)
+            for (mode in listOf(VisualMode.POWER_SAVING, VisualMode.COOLING)) {
+                check(!edited.forDisplay(mode).panelEffects)
+                check(store.load().panelBlur == 73)
+            }
+            store.save(edited.copy(panelBlur = 0))
+            check(store.load().panelEffects == glass)
+        }
+        bank.edit().putInt("look_panel_blur", 504).apply()
+        check(store.load().blurDp == 32f)
+        bank.edit().putInt("look_panel_blur", -9).apply()
+        check(store.load().panelBlur == 0)
+    }
+
     private fun checkGlass(a: Appearance) {
         check(a.liquidGlass && a.glassDepth == 180 && a.glassDispersion == 100)
         check(a.glassHighlights == 100 && a.glassRimWidth == 164 && a.glassTint == 33)

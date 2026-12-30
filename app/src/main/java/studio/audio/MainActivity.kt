@@ -61,7 +61,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        StudioLocales.refresh(application)
         super.onCreate(savedInstanceState)
 
         if (savedInstanceState == null &&
@@ -116,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalPixelHaptics provides sharedHaptics,
                     LocalHapticFeedback provides sharedHaptics,
-                    LocalOverscrollFactory provides if (appearance.liquidGlass || mode.simple) null else LocalOverscrollFactory.current,
+                    LocalOverscrollFactory provides if (appearance.panelEffects || mode.simple) null else LocalOverscrollFactory.current,
                     LocalVisualMode provides mode
                 ) {
                     Box(Modifier.fillMaxSize()) {
@@ -148,11 +147,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        vm.discoveryTasks.enter()
         vm.uiVisible = true
     }
 
     override fun onStop() {
         if (!isChangingConfigurations) {
+            vm.discoveryTasks.leave()
             vm.uiVisible = false
             vm.cancelYoutubeSearch()
             vm.cancelOnlineDownload()

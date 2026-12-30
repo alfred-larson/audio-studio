@@ -20,8 +20,8 @@ android {
         minSdk = 26
         targetSdk = 35
 
-        versionCode = 639
-        versionName = "6.29.1"
+        versionCode = 640
+        versionName = "6.30"
 
         if (!separateApks) ndk { abiFilters += studioAbis }
 

@@ -64,6 +64,64 @@ class PublicAudioTest(unittest.TestCase):
                     self.assertEqual(parse.call_args.args[0]["downloadable"], not simulate)
         self.assertTrue(info["downloadable"])
 
+    def test_catalogue_connection_is_scoped_and_reused_only_for_batch_metadata(self):
+        from unittest.mock import Mock
+
+        fallback = Mock()
+        request = studio_sc._catalog_request(fallback)
+        extractor = studio_sc.StudioSoundcloudRadioIE()
+        extractor._downloader = Mock(params={"http_headers": {"User-Agent": "Test"}})
+        root = "https://api-v2.soundcloud.com/"
+        with patch.object(studio_sc, "getproxies", return_value={}), \
+                patch.object(studio_sc.http.client, "HTTPSConnection") as open_connection:
+            request(extractor, root + "tracks/2/related", "2")
+            extractor._downloader.params["extractor_args"] = {"studio": {"batch": ["1"]}}
+            request(extractor, root + "tracks/2/stream", "2")
+            request(extractor, "https://unrelated.invalid/tracks/2/related", "2")
+            request(extractor, "http://api-v2.soundcloud.com/tracks/2/related", "2")
+            self.assertEqual(fallback.call_count, 4)
+            open_connection.assert_not_called()
+            reply = open_connection.return_value.getresponse.return_value.__enter__.return_value
+            reply.status, reply.reason, reply.headers = 200, "OK", {}
+            reply.read.return_value = b"{}"
+            for n in (71, 72):
+                result = request(extractor, root + f"tracks/{n}/related", str(n), query={"limit": 25})
+                self.assertEqual(result.read(), b"{}")
+            open_connection.assert_called_once_with("api-v2.soundcloud.com", timeout=8)
+            self.assertEqual(open_connection.return_value.request.call_count, 2)
+            extractor._downloader.add_close_hook.assert_called_once()
+            reply.status, reply.reason = 429, "Too Many Requests"
+            with self.assertRaises(ExtractorError) as failure:
+                request(extractor, root + "tracks/73/related", "73")
+            self.assertEqual(failure.exception.cause.status, 429)
+            self.assertEqual(fallback.call_count, 4)
+
+    def test_related_uses_flat_public_track_metadata_only(self):
+        extractor = studio_sc.StudioSoundcloudRadioIE()
+        song = {"id": 18, "uri": "https://api.soundcloud.com/tracks/18",
+                "streamable": True, "policy": "ALLOW", "sharing": "public"}
+        items = [None, {}, dict(song, id=17), dict(song, sharing="private"),
+                 dict(song, policy="BLOCK"), dict(song, policy="SNIP"),
+                 dict(song, streamable=False), song]
+        with patch.object(extractor, "_call_api", return_value={"collection": items}) as get, \
+                patch.object(extractor, "_extract_info_dict", return_value={"title": "Signal", "id": "18"}) as parse:
+            result = extractor._real_extract("studio-sc-radio:17")
+        get.assert_called_once()
+        self.assertIn("/tracks/17/", get.call_args.args[0])
+        self.assertEqual(get.call_args.kwargs["query"]["limit"], 36)
+        parse.assert_called_once_with(song, extract_flat=True)
+        self.assertEqual([r["id"] for r in result["entries"]], ["18"])
+        self.assertFalse(extractor.suitable("studio-sc-radio:https://soundcloud.com/"))
+
+    def test_search_does_not_confuse_a_snippet_with_full_duration(self):
+        extractor = studio_sc.StudioSoundcloudSearchIE()
+        with patch.object(studio_sc.SoundcloudSearchIE, "_extract_info_dict",
+                          side_effect=lambda *a, **k: {"duration": 30}):
+            preview = extractor._extract_info_dict({"policy": "SNIP", "full_duration": 147000})
+            self.assertEqual(preview, {"duration": 147, "studio_preview": True})
+            normal = extractor._extract_info_dict({"policy": "ALLOW"})
+            self.assertEqual(normal, {"duration": 30})
+
     def test_preview_only_is_playable_but_cannot_be_saved_as_a_full_track(self):
         extractor = studio_sc.StudioSoundcloudIE()
         result = {"formats": [{"format_id": "hls_aac_96k_preview"}]}

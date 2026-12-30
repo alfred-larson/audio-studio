@@ -82,8 +82,8 @@ internal fun LibrarySheet(
             else -> MusicTab.MINE
         })
     }
-    val youtube = vm.catalog.network.youtube
-    val tab = if (selection == MusicTab.FOR_YOU && !youtube) MusicTab.FIND else selection
+    val recommendations = vm.catalog.network.sites.isNotEmpty()
+    val tab = if (selection == MusicTab.FOR_YOU && !recommendations) MusicTab.FIND else selection
     val keyboard = LocalSoftwareKeyboardController.current
     val scheme = MaterialTheme.colorScheme
     val compact = compactLibrary()
@@ -136,7 +136,7 @@ internal fun LibrarySheet(
                 LibraryHeading(
                     vm,
                     count = if (tab == MusicTab.FOR_YOU) {
-                        val count = vm.discovery.visiblePicks.size
+                        val count = vm.discovery.count
                         if (count > 0 && !vm.discovery.loading) trackCountText(count) else ""
                     } else trackCountText(vm.playlist.size),
                     downloads = tab == MusicTab.MINE && !vm.offline.opened && vm.offline.hasContent,
@@ -148,7 +148,7 @@ internal fun LibrarySheet(
                     dismiss = dismiss
                 )
             }
-            MusicTabs(tab, youtube) {
+            MusicTabs(tab, recommendations) {
                 keyboard?.hide()
                 selection = it
             }
@@ -201,10 +201,10 @@ internal fun LibrarySheet(
 }
 
 @Composable
-private fun MusicTabs(current: MusicTab, youtube: Boolean, select: (MusicTab) -> Unit) {
+private fun MusicTabs(current: MusicTab, recommendations: Boolean, select: (MusicTab) -> Unit) {
     val haptics = rememberPixelHaptics()
     val scheme = MaterialTheme.colorScheme
-    val tabs = remember(youtube) { MusicTab.entries.filter { youtube || it != MusicTab.FOR_YOU } }
+    val tabs = remember(recommendations) { MusicTab.entries.filter { recommendations || it != MusicTab.FOR_YOU } }
     val measurer = rememberTextMeasurer()
     val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)

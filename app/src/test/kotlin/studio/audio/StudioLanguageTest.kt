@@ -6,6 +6,15 @@ fun main() {
         check(StudioLanguage.from("uk") == StudioLanguage.UK)
         check(StudioLanguage.from("en") == StudioLanguage.EN)
         check(StudioLanguage.from("ru") == StudioLanguage.RU)
+        var checks = 0
+        val first = StudioLanguage.atLaunch(null, null) { checks++; "uk" }
+        check(first == StudioLanguage.UK && checks == 1)
+        repeat(5) {
+            check(StudioLanguage.atLaunch(null, first.tag) { checks++; "en" } == first)
+        }
+        check(StudioLanguage.atLaunch("ru", "uk") { checks++; "en" } == StudioLanguage.RU)
+        check(StudioLanguage.atLaunch(null, "en") { checks++; "ru" } == StudioLanguage.EN)
+        check(checks == 1)
         val state = StudioLayout.decode(null).toggle(LayoutZone.EDITOR, "orbit")
         val stored = state.encode()
         val speed = Controls.speed

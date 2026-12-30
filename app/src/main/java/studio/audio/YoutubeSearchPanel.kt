@@ -105,7 +105,7 @@ internal fun ColumnScope.SearchPanel(
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var previewStatus by remember { mutableStateOf<String?>(null) }
     var previewErrorVideo by remember { mutableStateOf<String?>(null) }
-    val downloadError = vm.onlineDownloadError?.takeIf { it.site in network.sites && (!discover || it.site == SearchSite.YOUTUBE) }
+    val downloadError = vm.onlineDownloadError?.takeIf { it.site in network.sites }
     val errorVideo = if (previewStatus != null) previewErrorVideo else downloadError?.videoId
     val status = previewStatus ?: downloadError?.message ?: vm.youtubeStatus.takeIf {
         (!discover && vm.currentYoutubeSearch) || searching || download != null

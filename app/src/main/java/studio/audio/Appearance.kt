@@ -140,9 +140,12 @@ data class Appearance(
     val glassDispersion: Int = 65,
     val glassHighlights: Int = 70,
     val glassTint: Int = 52,
-    val glassRimWidth: Int = 34
+    val glassRimWidth: Int = 34,
+    val panelBlur: Int = 0
 ) {
     val palette get() = if (dark) night else day
+    val panelEffects get() = liquidGlass || panelBlur > 0
+    val blurDp get() = panelBlur.coerceIn(0, 100) * .32f
 
     fun withPalette(value: Palette): Appearance =
         if (value.dark) copy(dark = true, night = value) else copy(dark = false, day = value)
@@ -219,7 +222,7 @@ data class Appearance(
     internal fun forDisplay(mode: VisualMode): Appearance {
         if (!mode.simple) return this
         return withPalette(palette.copy(gradient = GradientMode.SOLID, opacity = 100))
-            .copy(visuals = visuals.copy(enabled = false, hdr = false), snow = false, liquidGlass = false)
+            .copy(visuals = visuals.copy(enabled = false, hdr = false), snow = false, liquidGlass = false, panelBlur = 0)
     }
 }
 
@@ -328,7 +331,8 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             glassDispersion = number("glass_dispersion", a.glassDispersion, 0..100),
             glassHighlights = number("glass_highlights", a.glassHighlights, 0..100),
             glassTint = number("glass_tint", a.glassTint, 0..100),
-            glassRimWidth = number("glass_rim_width", a.glassRimWidth, 8..164)
+            glassRimWidth = number("glass_rim_width", a.glassRimWidth, 8..164),
+            panelBlur = number("panel_blur", 0, 0..100)
         )
         if (revision >= 627 || loaded.palette.look != StudioLook.LAVENDER) return loaded
         val migrated = if (revision < 624) migrateLegacy(loaded, previous) else loaded
@@ -396,6 +400,7 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             putInt("look_glass_highlights", a.glassHighlights)
             putInt("look_glass_tint", a.glassTint)
             putInt("look_glass_rim_width", a.glassRimWidth)
+            putInt("look_panel_blur", a.panelBlur)
             putBoolean("winter_snow", a.snow)
             putInt("look_density", a.snowDensity)
             putInt("look_snow_speed", a.snowSpeed)

@@ -8,11 +8,21 @@ uniform vec4 uLayout;
 uniform vec4 uPanels[16];
 uniform vec2 uClip[16];
 uniform vec4 uOptics; // refraction, dispersion, highlight strength, edge width
+uniform float uBlur; // radius in scene pixels
 out vec4 outColor;
 
 vec3 rgb(vec2 coord) {
     vec2 uv = coord / uLayout.xy;
-    return texture(uScene, vec2(uv.x, 1. - uv.y)).rgb;
+    uv.y = 1. - uv.y;
+    if (uBlur <= 0.) return textureLod(uScene, uv, 0.).rgb;
+    // Sample a filtered pyramid so even a large radius has a fixed tap count.
+    // Bilinear sampling and fractional LOD keep changes continuous as you drag.
+    float level = max(0., log2(max(1., uBlur * .88)));
+    vec2 d = vec2(uBlur * .38) / vec2(textureSize(uScene, 0));
+    return .25 * (textureLod(uScene, uv + d, level).rgb
+                + textureLod(uScene, uv - d, level).rgb
+                + textureLod(uScene, uv + vec2(d.x, -d.y), level).rgb
+                + textureLod(uScene, uv + vec2(-d.x, d.y), level).rgb);
 }
 
 void main() {
@@ -40,7 +50,12 @@ void main() {
             float radial = length(corner);
             float nearest = min(side.x, side.y);
             float exact = max(radius, nearest) - radial;
-            if (exact < 0. || exact >= width) continue;
+            if (exact < 0.) continue;
+            if (exact >= width || uOptics.w == 0.) {
+                if (uBlur <= 0.) continue;
+                outColor = vec4(rgb(coord), 1.);
+                return;
+            }
 
             // Preserve the real rounded silhouette. Further inside, replace the
             // nearest-side switch by a smooth minimum and one continuous normal.
@@ -57,7 +72,11 @@ void main() {
             float inner = 1. - smoothstep(.55 * width, width, exact);
             depth = mix(exact, rounded, (1. - arc) * inner);
         }
-        if (depth >= width) continue;
+        if (depth >= width || uOptics.w == 0.) {
+            if (uBlur <= 0.) continue;
+            outColor = vec4(rgb(coord), 1.);
+            return;
+        }
         // A wide rim changes the reach, never the clear center. The same
         // decreasing curve drives both bending and physical channel separation.
         float t = clamp(depth / width, 0., 1.);
@@ -83,5 +102,5 @@ void main() {
         outColor = vec4(min(vec3(1.), color + rim), 1.);
         return;
     }
-    outColor = texture(uScene, uv);
+    outColor = textureLod(uScene, uv, 0.);
 }

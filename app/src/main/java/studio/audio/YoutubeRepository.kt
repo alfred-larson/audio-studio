@@ -59,8 +59,10 @@ class YoutubeRepository(private val context: Context) {
         }
     }
 
-    private fun request(source: String): YoutubeDLRequest {
-        return YoutubeDLRequest(source).apply {
+    private fun request(source: String) = request(listOf(source))
+
+    private fun request(sources: List<String>): YoutubeDLRequest {
+        return YoutubeDLRequest(sources).apply {
             addOption("--ignore-config")
             addOption("--no-warnings")
             addOption("--cache-dir", File(context.cacheDir, "yt-dlp").absolutePath)
@@ -174,21 +176,46 @@ class YoutubeRepository(private val context: Context) {
         root
     }
 
-    internal suspend fun searchSoundCloud(query: String, offset: Int): SitePage = withContext(Dispatchers.IO) {
+    internal suspend fun searchSoundCloud(query: String, offset: Int): SitePage {
+        val end = offset + SOUNDCLOUD_PAGE_SIZE
+        val result = soundCloudMetadata(listOf("scsearch$end:$query"), "${offset + 1}:$end").single()
+        return soundCloudPage(result, offset)
+    }
+
+    internal suspend fun matchSoundCloud(queries: List<String>): Map<String, List<SiteTrack>> {
+        val results = soundCloudMetadata(queries.map { "scsearch$SOUNDCLOUD_PAGE_SIZE:$it" })
+        return results.associate { it.getString("id") to soundCloudPage(it, 0).tracks }
+            .also { check(it.keys == queries.toSet()) }
+    }
+
+    internal suspend fun relatedSoundCloud(ids: List<Long>): Map<Long, List<SiteTrack>> {
+        require(ids.all { it > 0 })
+        val results = soundCloudMetadata(ids.map { "studio-sc-radio:$it" })
+        val now = System.currentTimeMillis()
+        return results.associate { it.getLong("id") to soundCloudRelated(it, now) }
+            .also { check(it.keys == ids.toSet()) }
+    }
+
+    private suspend fun soundCloudMetadata(sources: List<String>, range: String? = null) = withContext(Dispatchers.IO) {
+        require(sources.size in 1..4)
         initialize()
         val plugins = catalogPlugins()
-        val end = offset + SOUNDCLOUD_PAGE_SIZE
-        val request = request("scsearch$end:$query").apply {
+        val request = request(sources).apply {
             addOption("--no-plugin-dirs")
             addOption("--plugin-dirs", plugins.absolutePath)
-            addOption("--playlist-items", "${offset + 1}:$end")
+            if (range != null) addOption("--playlist-items", range)
+            if (sources.size > 1) {
+                addOption("--abort-on-error")
+                addOption("--extractor-args", "studio:batch=1")
+            }
             addOption("--flat-playlist")
             addOption("--skip-download")
             addOption("--dump-single-json")
         }
         val result = execute(request)
         currentCoroutineContext().ensureActive()
-        soundCloudPage(JSONObject(result.out), offset)
+        result.out.lineSequence().filter { it.isNotBlank() }.map { JSONObject(it) }.toList()
+            .also { check(it.size == sources.size) }
     }
 
     internal suspend fun stream(track: OnlineTrack): OnlineStream = withContext(Dispatchers.IO) {

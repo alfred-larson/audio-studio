@@ -11,6 +11,12 @@ internal enum class StudioLanguage(val tag: String, val nativeName: String) {
         var current = RU
 
         fun from(tag: String?): StudioLanguage = entries.firstOrNull { it.tag == tag } ?: RU
+
+        /** The OS preference here is the explicit per-app setting, never the device default. */
+        fun atLaunch(app: String?, saved: String?, device: () -> String): StudioLanguage {
+            fun known(code: String?) = entries.firstOrNull { it.tag == code }
+            return known(app) ?: known(saved) ?: from(device())
+        }
     }
 }
 

@@ -48,9 +48,23 @@ internal fun recoverArtists(local: List<TasteSeed>, radios: List<TasteRadio>): L
     }
 }
 
-private suspend fun attempt(seed: TasteSong, fetch: suspend (TasteSong) -> TasteRadio?): Attempt {
+internal fun interface RadioLoader {
+    suspend fun load(seed: TasteSong): TasteRadio?
+}
+
+internal interface RadioBatch : RadioLoader {
+    suspend fun loadAll(seeds: List<TasteSong>): List<TasteRadio?>
+    override suspend fun load(seed: TasteSong) = loadAll(listOf(seed)).single()
+}
+
+private suspend fun attempt(seeds: List<TasteSong>, waitMs: Long, fetch: RadioLoader): List<Attempt> {
+    fun failed(pause: Long = 0L) = seeds.map { Attempt(it, failed = true, pauseSeconds = pause) }
     return try {
-        withTimeoutOrNull(12_000L) { Attempt(seed, fetch(seed)) } ?: Attempt(seed, failed = true)
+        withTimeoutOrNull(waitMs) {
+            val radios = if (fetch is RadioBatch) fetch.loadAll(seeds) else listOf(fetch.load(seeds.single()))
+            check(radios.size == seeds.size)
+            seeds.mapIndexed { i, seed -> Attempt(seed, radios[i]) }
+        } ?: failed()
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (error: DiscoveryHttpError) {
@@ -59,9 +73,9 @@ private suspend fun attempt(seed: TasteSong, fetch: suspend (TasteSong) -> Taste
             503 -> (error.retrySeconds ?: 60L).coerceIn(1L, 86_400L)
             else -> 0L
         }
-        Attempt(seed, failed = true, pauseSeconds = pause)
+        failed(pause)
     } catch (_: Exception) {
-        Attempt(seed, failed = true)
+        failed()
     }
 }
 
@@ -74,13 +88,19 @@ internal suspend fun discover(
     variation: Long = Random.nextLong(),
     limit: Int = DISCOVERY_PAGE,
     loadLimit: Int? = null,
-    fetch: suspend (TasteSong) -> TasteRadio?
+    site: SearchSite = SearchSite.YOUTUBE,
+    peers: List<TasteRadio> = emptyList(),
+    fetch: RadioLoader
 ): DiscoveryResult = coroutineScope {
     val random = Random(variation)
     val context = currentCoroutineContext()
     val size = limit.coerceIn(1, DISCOVERY_PAGE)
     val valid = state.radios.filter { now - it.collected in 0..DISCOVERY_EXPIRE }
-    val profile = TasteProfile(recoverArtists(saved, valid), state)
+    val seeds = if (site == SearchSite.YOUTUBE) saved else saved.map { it.forCatalog(site) }
+    val related = peers.filter {
+        (it.seed.listing?.site ?: SearchSite.YOUTUBE) != site && now - it.collected in 0..DISCOVERY_EXPIRE
+    }
+    val profile = TasteProfile(recoverArtists(seeds, valid), state, related)
     val cached = valid.filter(profile::usable)
     val fresh = cached.filter { now - it.collected in 0..DISCOVERY_FRESH }
     val seen = state.seen.toSet()
@@ -98,24 +118,32 @@ internal suspend fun discover(
         else -> 0
     }
 
-    val pending = if (budget == 0) mutableListOf() else
-        profile.plan(now, random, minOf(DISCOVERY_MAX_RADIOS, budget + 8)).toMutableList()
+    val maxProbes = if (site == SearchSite.YOUTUBE) budget else minOf(budget, 4)
+    val waitMs = if (site == SearchSite.YOUTUBE) 12_000L else 32_000L
+    val pending = if (maxProbes == 0) mutableListOf() else
+        profile.plan(now, random, minOf(DISCOVERY_MAX_RADIOS, maxProbes + 8)).toMutableList()
     val results = ArrayList<Attempt>()
     val covered = hashSetOf<String>()
     var retryAfter = if (blocked) state.retryAfter else 0L
     val start = System.nanoTime()
-    while (pending.isNotEmpty() && results.size < budget) {
+    while (pending.isNotEmpty() && results.size < maxProbes) {
         context.ensureActive()
         if (loadLimit == null && (System.nanoTime() - start) / 1_000_000L > 14_000L) break
         val batch = mutableListOf<TasteSong>()
-        while (pending.isNotEmpty() && batch.size < 2 && results.size + batch.size < budget) {
+        val batchSize = if (fetch is RadioBatch) 4 else 2
+        while (pending.isNotEmpty() && batch.size < batchSize && results.size + batch.size < maxProbes) {
             // Prefer a new part of the library after observing the first few lists.
             val i = pending.indexOfFirst { it.author !in covered || it.id == likedSeed?.id }
             val seed = pending.removeAt(i.coerceAtLeast(0))
             batch.add(seed)
             covered.add(seed.author)
         }
-        val completed = batch.map { seed -> async { attempt(seed, fetch) } }.awaitAll()
+        // Two independent pairs keep one slow catalogue response from losing
+        // the entire selection. The background budget always fits one call.
+        val groupSize = if (fetch is RadioBatch) 2 else 1
+        val completed = batch.chunked(groupSize).map { group ->
+            async { attempt(group, waitMs, fetch) }
+        }.awaitAll().flatten()
         results += completed
         val pause = completed.maxOf { it.pauseSeconds }
         if (pause > 0L) {

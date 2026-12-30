@@ -385,10 +385,11 @@ class StudioViewModel(private val application: Application) {
         private set
 
 
+    internal val discoveryTasks get() = (application as StudioApplication).discoveryTasks
     internal val discovery by lazy {
-        DiscoveryShelf(application, viewModelScope, music, device, catalog.network)
+        DiscoveryShelf(application as StudioApplication, viewModelScope, music, device, catalog.network)
     }
-    internal val youtube by lazy { YoutubeRepository(application) }
+    internal val youtube get() = (application as StudioApplication).catalogAudio
     private var youtubeSearchJob: Job? = null
     private var onlineDownloadJob: Job? = null
     private var onlineDestination: CompletableDeferred<Uri?>? = null
@@ -1623,6 +1624,7 @@ class StudioViewModel(private val application: Application) {
             folder = track.site.label,
             online = true,
             artist = track.artist.mediaLabel(150),
+            catalogOrigin = (track as? SiteTrack)?.origin(),
             seconds = seconds.coerceAtLeast(0)
         )
 

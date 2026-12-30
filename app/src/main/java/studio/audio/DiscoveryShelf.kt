@@ -1,92 +1,71 @@
 package studio.audio
 
-import android.content.Context
 import android.net.ConnectivityManager
-import android.util.AtomicFile
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
-import java.io.File
 
-/**
- * One on-demand session per app. Only the music sheet can start a refresh.
- * Leaving the sheet cancels requests but the last complete page and votes survive.
- */
+internal val SearchSite.mixTitle get() = if (this == SearchSite.YOUTUBE) "YouTube Music" else label
+
+internal class DiscoveryFeed(val site: SearchSite, val cache: DiscoveryCache) {
+    val state get() = cache.state
+    var excluded by mutableStateOf(emptySet<String>())
+    var generating by mutableStateOf(false)
+    var notice by mutableStateOf<String?>(null)
+    var needsMusic by mutableStateOf(false)
+    val message get() = if (cache.saveFailed) appText(R.string.ui_couldnt_save_this_mix_on_the_device) else notice
+    val picks by derivedStateOf {
+        state.picks.filterNot { state.hidden(it.song) || it.song.id in excluded }
+    }
+
+    suspend fun reconcile(local: List<TasteSeed>) {
+        val snapshot = state
+        val hidden = if (snapshot.picks.isEmpty()) emptySet() else withContext(Dispatchers.Default) {
+            val input = recoverArtists(local, snapshot.radios)
+            val profile = TasteProfile(input, TasteState())
+            val available = (input.map { it.song.key } + snapshot.positive.map { it.key }).toSet()
+            snapshot.picks.filter { profile.owns(it.song) || it.reason.key !in available }
+                .map { it.song.id }.toSet()
+        }
+        if (snapshot.picks === state.picks) excluded = hidden
+    }
+
+    fun showResult(result: DiscoveryResult, connected: Boolean) {
+        if (result.picks.isNotEmpty()) excluded = emptySet()
+        needsMusic = result.eligible == 0
+        notice = when {
+            needsMusic -> null
+            result.picks.isNotEmpty() -> if (result.added == 0 && (result.limited || !connected || result.errors > 0))
+                appText(R.string.ui_mix_from_saved_recommendations) else null
+            !connected -> appText(R.string.ui_youre_offline_new_recommendations_are_unavailable)
+            result.limited -> appText(R.string.ui_mix_limited, site.mixTitle)
+            result.errors > 0 -> appText(R.string.ui_mix_unavailable, site.mixTitle)
+            result.state.radios.isEmpty() -> appText(R.string.ui_no_exact_matches_check_the_titles_and)
+            else -> appText(R.string.ui_no_new_tracks_yet_tap_the_heart)
+        }
+    }
+}
+
+/** One local snapshot per refresh. Each provider has separate ratings, results and backoff. */
 internal class DiscoveryShelf(
-    private val app: Context,
+    private val app: StudioApplication,
     private val scope: CoroutineScope,
     private val library: LibraryShelf,
     private val device: DeviceBrowser,
     private val network: NetworkSearch
 ) {
-    private val disk by lazy { AtomicFile(File(app.noBackupFilesDir, "discovery-v1.json")) }
-    private val writes = Channel<TasteState>(Channel.CONFLATED)
+    private val tasks = app.discoveryTasks
+    private val all = SearchSite.entries.associateWith { DiscoveryFeed(it, tasks.cache(it)) }
+    val sections by derivedStateOf { all.values.filter { it.site in network.sites } }
+    val count get() = sections.sumOf { it.picks.size }
+    val generating get() = sections.any { it.generating }
+    val background get() = tasks.enabled
     private var operation: Job? = null
     private var opened = false
-    private var loaded = false
-    var state by mutableStateOf(TasteState(), referentialEqualityPolicy())
-        private set
     var loading by mutableStateOf(false)
-        private set
-    var generating by mutableStateOf(false)
-        private set
-    var message by mutableStateOf<String?>(null)
-        private set
-    var needsMusic by mutableStateOf(false)
         private set
     var undo by mutableStateOf<TasteSong?>(null)
         private set
     private var undoLiked = false
-    private var excluded by mutableStateOf(emptySet<String>())
-
-    init {
-        scope.launch(Dispatchers.IO) {
-            for (snapshot in writes) {
-                try {
-                    persist(snapshot)
-                } catch (_: Exception) {
-                    ensureActive()
-                    withContext(Dispatchers.Main.immediate) {
-                        if (snapshot === state) message = appText(R.string.ui_couldnt_save_this_mix_on_the_device)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun persist(value: TasteState) {
-        if (value == TasteState()) {
-            disk.delete()
-            return
-        }
-        var copy = value
-        var bytes = encodeTaste(copy).toByteArray()
-        while (bytes.size > DISCOVERY_MAX_BYTES && copy.radios.isNotEmpty()) {
-            copy = copy.copy(radios = copy.radios.dropLast(5))
-            bytes = encodeTaste(copy).toByteArray()
-        }
-        check(bytes.size <= DISCOVERY_MAX_BYTES)
-        val out = disk.startWrite()
-        try {
-            out.write(bytes)
-            disk.finishWrite(out)
-        } catch (e: Exception) {
-            disk.failWrite(out)
-            throw e
-        }
-    }
-
-    private suspend fun read(): TasteState = withContext(Dispatchers.IO) {
-        try {
-            disk.openRead().use {
-                if (it.channel.size() > DISCOVERY_MAX_BYTES) TasteState()
-                else decodeTaste(it.bufferedReader().readText())
-            }
-        } catch (_: Exception) {
-            ensureActive()
-            TasteState()
-        }
-    }
 
     private suspend fun songs(): List<TasteSeed> {
         library.awaitReady()
@@ -98,139 +77,136 @@ internal class DiscoveryShelf(
         }
     }
 
-    private fun publish(next: TasteState) {
-        state = next
-        writes.trySend(next)
-    }
-
     fun enter() {
-        if (opened || !network.youtube) return
+        if (opened || sections.isEmpty()) return
         opened = true
         loading = true
+        val current = sections
         operation = scope.launch {
             try {
-                if (!loaded) {
-                    state = read()
-                    loaded = true
+                for (feed in current) {
+                    val state = feed.cache.load()
+                    ensureActive()
+                    if (state.preparedAt > 0) feed.cache.publish(state.opened(), scope)
                 }
-                if (state.picks.isNotEmpty()) {
-                    val snapshot = state
+                // A large MediaStore scan must not hold back a prepared page.
+                // Reconcile recent additions and removals after showing the cache.
+                loading = false
+                if (current.any { it.state.picks.isNotEmpty() }) {
                     val local = songs()
-                    excluded = withContext(Dispatchers.Default) {
-                        val input = recoverArtists(local, snapshot.radios)
-                        val profile = TasteProfile(input, TasteState())
-                        val available = (input.map { it.song.key } + snapshot.positive.map { it.key }).toSet()
-                        snapshot.picks.filter { profile.owns(it.song) || it.reason.key !in available }
-                            .map { it.song.id }.toSet()
-                    }
+                    for (feed in current) feed.reconcile(local)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                message = appText(R.string.ui_couldnt_read_your_library)
+                current.forEach { it.notice = appText(R.string.ui_couldnt_read_your_library) }
             } finally {
-                if (operation === coroutineContext.job || isActive) loading = false
+                if (isActive || operation === coroutineContext.job) loading = false
             }
         }
     }
 
     fun leave() {
         opened = false
-        needsMusic = false
         stop()
-        message = null
+        for (feed in all.values) {
+            feed.needsMusic = false
+            feed.notice = null
+        }
     }
 
     fun stop() {
         operation?.cancel()
         operation = null
+        all.values.forEach { it.generating = false }
         loading = false
-        generating = false
         undo = null
     }
 
-    val visiblePicks by derivedStateOf {
-        state.picks.filterNot { state.hidden(it.song) || it.song.id in excluded }
+    fun authorized(site: SearchSite) = tasks.authorized(site)
+
+    fun findMusic(only: SearchSite?) {
+        if (!opened || generating || loading) return
+        tasks.allow(sections.map { it.site }.filter { only == null || it == only }.toSet())
+        refresh(only)
     }
 
-    fun refresh() {
-        if (!opened || !network.youtube || generating || loading) return
-        generating = true
-        needsMusic = false
-        message = null
+    fun refresh(only: SearchSite?) {
+        val current = sections.filter { authorized(it.site) && (only == null || it.site == only) }
+        if (!opened || current.isEmpty() || generating || loading) return
+        operation?.cancel()
         undo = null
+        for (feed in current) {
+            feed.generating = true
+            feed.needsMusic = false
+            feed.notice = null
+        }
         operation = scope.launch {
             try {
                 val local = songs()
                 ensureActive()
-                if (!network.youtube || !opened) return@launch
-                val snapshot = state
                 val connected = app.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
-                val result = withContext(Dispatchers.Default) {
-                    val now = System.currentTimeMillis()
-                    val api = lazy { YoutubeMusicMetadata() }
+                for (feed in current) launch feedJob@{
                     try {
-                        discover(local, snapshot, now = now, loadLimit = if (connected) null else 0) {
-                            api.value.radio(it, now)
-                        }
+                        if (!opened || feed.site !in network.sites) return@feedJob
+                        val snapshot = feed.state
+                        val result = buildDiscovery(feed.site, local, snapshot, app.catalogAudio, connected, tasks.peers(feed.site))
+                        ensureActive()
+                        if (!opened || feed.site !in network.sites || snapshot !== feed.state) return@feedJob
+                        feed.cache.publish(result.state, scope)
+                        feed.showResult(result, connected)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        feed.notice = appText(R.string.ui_mix_unavailable, feed.site.mixTitle)
                     } finally {
-                        if (api.isInitialized()) api.value.close()
+                        if (isActive) feed.generating = false
                     }
-                }
-                ensureActive()
-                if (!network.youtube || !opened) return@launch
-                if (result.picks.isNotEmpty()) excluded = emptySet()
-                publish(result.state)
-                needsMusic = result.eligible == 0
-                message = when {
-                    needsMusic -> null
-                    result.picks.isNotEmpty() -> when {
-                        result.added == 0 && (result.limited || !connected || result.errors > 0) ->
-                            appText(R.string.ui_mix_from_saved_recommendations)
-                        else -> null
-                    }
-                    !connected -> appText(R.string.ui_youre_offline_new_recommendations_are_unavailable)
-                    result.limited -> appText(R.string.ui_youtube_music_temporarily_declined_these_requests_try)
-                    result.errors > 0 -> appText(R.string.ui_youtube_music_didnt_respond_check_your_connection)
-                    result.state.radios.isEmpty() -> appText(R.string.ui_no_exact_matches_check_the_titles_and)
-                    else -> appText(R.string.ui_no_new_tracks_yet_tap_the_heart)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                message = appText(R.string.ui_couldnt_create_a_mix_try_again)
-            } finally {
-                if (operation === coroutineContext.job || isActive) generating = false
+                current.forEach {
+                    it.generating = false
+                    it.notice = appText(R.string.ui_couldnt_read_your_library)
+                }
             }
         }
     }
 
+    private fun feed(song: TasteSong) = all.getValue(song.listing?.site ?: SearchSite.YOUTUBE)
+
     fun like(song: TasteSong) {
-        if (generating || loading) return
-        publish(state.vote(song, if (state.liked(song)) 0 else 1))
+        val feed = feed(song)
+        if (loading || feed.generating) return
+        feed.cache.publish(feed.state.vote(song, if (feed.state.liked(song)) 0 else 1), scope)
     }
 
     fun hide(song: TasteSong, alreadyKnown: Boolean) {
-        if (generating || loading) return
+        val feed = feed(song)
+        if (loading || feed.generating) return
         undo = song
-        undoLiked = state.liked(song)
-        publish(state.vote(song, if (alreadyKnown) ALREADY_KNOWN else -1))
+        undoLiked = feed.state.liked(song)
+        feed.cache.publish(feed.state.vote(song, if (alreadyKnown) ALREADY_KNOWN else -1), scope)
     }
 
     fun restore() {
         val song = undo ?: return
         undo = null
-        publish(state.vote(song, if (undoLiked) 1 else 0))
+        val feed = feed(song)
+        feed.cache.publish(feed.state.vote(song, if (undoLiked) 1 else 0), scope)
     }
 
     fun dismissUndo() { undo = null }
 
     fun clear() {
         stop()
-        loaded = true
-        needsMusic = false
-        message = null
-        excluded = emptySet()
-        publish(TasteState())
+        tasks.retain(emptySet())
+        for (feed in all.values) {
+            feed.needsMusic = false
+            feed.notice = null
+            feed.excluded = emptySet()
+            feed.cache.publish(TasteState(), scope)
+        }
     }
 }

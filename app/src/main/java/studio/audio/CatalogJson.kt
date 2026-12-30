@@ -19,7 +19,11 @@ internal fun catalogHttp() = OkHttpClient.Builder()
 internal suspend fun OkHttpClient.catalogJson(
     request: Request,
     failure: (Response) -> IOException = { IOException("HTTP ${it.code}") }
-): JSONObject = suspendCancellableCoroutine { continuation ->
+): JSONObject = catalogMetadata(request, 512 * 1024, failure) { JSONObject(it) }
+
+internal suspend fun <T> OkHttpClient.catalogMetadata(
+    request: Request, limit: Int, failure: (Response) -> IOException, parse: (String) -> T
+): T = suspendCancellableCoroutine { continuation ->
     val call = newCall(request)
     continuation.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
@@ -30,8 +34,8 @@ internal suspend fun OkHttpClient.catalogJson(
                 response.use {
                     if (!it.isSuccessful) throw failure(it)
                     val body = it.body ?: throw IOException("Empty response")
-                    if (body.source().request(512 * 1024L + 1)) throw IOException("Metadata too large")
-                    JSONObject(body.string())
+                    if (body.source().request(limit + 1L)) throw IOException("Metadata too large")
+                    parse(body.string())
                 }
             } catch (e: Exception) {
                 continuation.resumeWithException(e)

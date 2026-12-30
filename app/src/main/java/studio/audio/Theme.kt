@@ -246,13 +246,15 @@ internal val LocalGlassPanes = staticCompositionLocalOf { GlassPanes() }
 @Composable
 internal fun Modifier.studioGlass(bar: Boolean = false): Modifier {
     val a = LocalAppearance.current
-    if (!a.liquidGlass) return this
+    if (!a.panelEffects) return this
+    val bounds = GlassElement(LocalGlassPanes.current, LocalDensity.current.density)
+    if (!a.liquidGlass) return then(bounds)
     val sheen = remember(a.glassHighlights) {
         val strength = a.glassHighlights / 100f
         Brush.linearGradient(listOf(Color.White.copy(.22f * strength), Color.Transparent, Color.White.copy(.06f * strength)))
     }
     val panel = background(sheen, if (bar) RectangleShape else MaterialTheme.shapes.large)
-    return panel.then(GlassElement(LocalGlassPanes.current, LocalDensity.current.density))
+    return panel.then(bounds)
 }
 
 val studioPanelColor: Color

@@ -123,7 +123,7 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
     var lensFailed by remember { mutableStateOf(false) }
     var hdrFailed by remember(v.hdr, v.enabled) { mutableStateOf(false) }
     var failed by remember(v.enabled, v.style, v.hdr) { mutableStateOf(false) }
-    val animated = visible && ((v.enabled && v.brightness > 0) || appearance.liquidGlass) && !failed
+    val animated = visible && ((v.enabled && v.brightness > 0) || appearance.panelEffects) && !failed
     val display = LocalView.current.display
     val hdr = if (animated && v.enabled && v.hdr && !hdrFailed) display.hdrTransfers() else emptyList()
     // The view can outlive a style change. A deferred failure must update the
@@ -131,7 +131,7 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
     val onFailure by rememberUpdatedState<() -> Unit>({ if (hdr.isNotEmpty()) hdrFailed = true else failed = true })
     // Keep HDR on its 10-bit surface. With glass on modern SDR screens, the
     // scene is sampled inside the same display list as the Compose overlay.
-    val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.liquidGlass && hdr.isEmpty() && !lensFailed
+    val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.panelEffects && hdr.isEmpty() && !lensFailed
     val palette = appearance.palette
     val tint = when {
         !animated -> 1f
@@ -173,7 +173,7 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
             densityPercent = appearance.snowDensity,
             speedPercent = appearance.snowSpeed,
             fps = v.fps,
-            scene = if (animated && appearance.liquidGlass) panes else null,
+            scene = if (animated && appearance.panelEffects) panes else null,
             modifier = Modifier.matchParentSize()
         )
     }
@@ -453,7 +453,7 @@ private class BackgroundRenderer(
     private var lens: GlProgram? = null
     private var snow: GlProgram? = null
     private val flakes = FloatArray(95 * 4)
-    private val lensUniforms = IntArray(5)
+    private val lensUniforms = IntArray(6)
     private var nodes = 0
     private var texture = 0
     private var framebuffer = 0
@@ -620,7 +620,7 @@ private class BackgroundRenderer(
                 }
                 val bounds = panes.bounds
                 renderedBounds = bounds
-                val glass = bakeGlass && a.liquidGlass && bounds.size >= 8 && bounds[0] > 0f && bounds[1] > 0f
+                val glass = bakeGlass && a.panelEffects && bounds.size >= 8 && bounds[0] > 0f && bounds[1] > 0f
                 val scaled = width != outputWidth || height != outputHeight
                 if (glass || scaled) bindScene() else {
                     glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -637,7 +637,7 @@ private class BackgroundRenderer(
                         unused
                     }
                 }
-                if (a.liquidGlass && a.snow) panes.snow?.let { drawSnow(it, a, dt) }
+                if (a.panelEffects && a.snow) panes.snow?.let { drawSnow(it, a, dt) }
                 if (glass) drawGlass(a, bounds)
                 else if (scaled) {
                     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0)
@@ -779,19 +779,28 @@ private class BackgroundRenderer(
             lensUniforms[2] = it.getUniformLocation("uOptics")
             lensUniforms[3] = it.getUniformLocation("uPanels[0]")
             lensUniforms[4] = it.getUniformLocation("uClip[0]")
+            lensUniforms[5] = it.getUniformLocation("uBlur")
             lens = it
         }
         program.use()
         val count = (bounds.size - 2) / 6
         glUniform4f(lensUniforms[0], bounds[0], bounds[1], a.radius.toFloat(), count.toFloat())
         glUniform2f(lensUniforms[1], outputWidth.toFloat(), outputHeight.toFloat())
-        glUniform4f(lensUniforms[2], a.glassDepth * .01f, a.glassDispersion * .01f,
+        if (a.liquidGlass) glUniform4f(lensUniforms[2], a.glassDepth * .01f, a.glassDispersion * .01f,
             a.glassHighlights * if (transfer == C.COLOR_TRANSFER_SDR) .0038f else .0012f, a.glassRimWidth.toFloat())
+        else glUniform4f(lensUniforms[2], 0f, 0f, 0f, 0f)
         glUniform4fv(lensUniforms[3], count, bounds, 2)
         glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture)
+        val blurPixels = a.blurDp * minOf(width / bounds[0], height / bounds[1])
+        glUniform1f(lensUniforms[5], blurPixels)
+        if (blurPixels > 0f) {
+            glGenerateMipmap(GL_TEXTURE_2D)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        }
         glDrawArrays(GL_TRIANGLES, 0, 3)
+        if (blurPixels > 0f) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
     }
 
     // Units 0–3 belong to the scene and fluid simulation. This texture stays

@@ -1062,7 +1062,7 @@
     <string name="ui_this_name_is_taken">"Это название уже занято"</string>
     <string name="ui_this_permanently_deletes_the_file_and_removes">"Файл будет удалён безвозвратно. Трек исчезнет из библиотеки и всех плейлистов."</string>
     <string name="ui_this_recording_already_has_markers">"В записи уже %1$s меток"</string>
-    <string name="ui_this_removes_your_ratings_and_recommendations_your">"Оценки и рекомендации будут удалены. Ваша музыка останется на устройстве."</string>
+    <string name="ui_this_removes_your_ratings_and_recommendations_your">"Оценки и подборки всех сервисов будут удалены, фоновые обновления остановятся. Ваша музыка останется на устройстве."</string>
     <string name="ui_this_track_will_open_in_the_editor">"Трек откроется в редакторе."</string>
     <string name="ui_time_left">"Осталось "</string>
     <string name="ui_timed_of">"Отмечено %1$s из %2$s"</string>
@@ -1176,14 +1176,17 @@
     <string name="ui_your_phone_is_cooling_down_visual_effects">"Телефон остывает. Волна и спектр работают. Эффекты фона вернутся автоматически."</string>
     <string name="ui_youre_offline_new_recommendations_are_unavailable">"Нет интернета. Новые рекомендации пока недоступны."</string>
     <string name="ui_youtube_didnt_return_results_search_again">"YouTube не вернул результаты. Повторите поиск."</string>
-    <string name="ui_youtube_music_didnt_respond_check_your_connection">"YouTube Music не ответил. Проверьте подключение и повторите попытку."</string>
-    <string name="ui_youtube_music_receives_the_titles_and_artists">"При подборе YouTube Music получает названия и исполнителей нескольких песен или их ID. "</string>
-    <string name="ui_youtube_music_temporarily_declined_these_requests_try">"YouTube Music временно отклонил запросы. Попробуйте позже."</string>
-    <string name="ui_youtube_music_will_receive_the_titles_and">"При подборе YouTube Music получит названия и исполнителей нескольких песен или их ID. "</string>
     <string name="ui_youtube_repository_couldnt_save_audio">"Не удалось сохранить аудио"</string>
     <string name="ui_youtube_repository_downloading_audio">"Загрузка аудио"</string>
     <string name="ui_youtube_search_panel_dismiss_message">"Скрыть сообщение"</string>
     <string name="ui_youtube_search_panel_s">" · %1$s с"</string>
     <string name="ui_youtube_search_panel_search_youtube">"Поиск на YouTube"</string>
     <string name="ui_z_axis_front_back">"Ось Z · спереди / сзади"</string>
+    <string name="ui_background_mixes">"Обновлять «Для вас» в фоне"</string>
+    <string name="ui_background_mixes_info">"Примерно раз в сутки или каждые 6 часов, если вы часто открываете приложение. Только для источников, где вы нажали «Подобрать музыку»."</string>
+    <string name="ui_mix_limited">"%1$s временно ограничил запросы. Попробуйте позже."</string>
+    <string name="ui_mix_unavailable">"%1$s не ответил. Проверьте подключение и повторите попытку."</string>
+    <string name="ui_mix_privacy">"Выбранные сервисы получат названия и исполнителей нескольких треков или их публичные ID. "</string>
+    <string name="ui_mix_background_consent">"После нажатия «Подобрать музыку» подборка будет обновляться в фоне. Это можно отключить в настройках."</string>
+    <string name="ui_mix_sources">"Ваши подборки"</string>
 </resources>

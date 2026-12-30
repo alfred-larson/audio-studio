@@ -1,5 +1,6 @@
 package studio.audio
 
+import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +21,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +41,28 @@ private enum class AppearanceTab(private val caption: StudioLabel) {
     THEMES(StudioLabel("Темы", "Themes", "Теми")), BACKGROUND(StudioLabel("Фон", "Background", "Фон")), CONTROLS(StudioLabel("Вид", "Style", "Вигляд")), FONTS(StudioLabel("Шрифты", "Fonts", "Шрифти"));
 
     val title: String get() = caption.text
+}
+
+@Composable
+private fun AuthorCredit() {
+    val context = LocalContext.current
+    val links = LocalUriHandler.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Text(localText("Автор", "Author", "Автор") + " · Alfred Larson",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = {
+            try {
+                links.openUri("https://github.com/alfred-larson")
+            } catch (_: Exception) {
+                Toast.makeText(context, appText(R.string.ui_couldnt_open_this_link), Toast.LENGTH_SHORT).show()
+            }
+        }) {
+            StudioIcon(Glyph.Link, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("GitHub", fontSize = 12.sp)
+        }
+    }
 }
 
 @Composable
@@ -133,6 +158,14 @@ fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
                                     }
                                 }
                                 item("colors") { PaletteControls(a.palette) { vm.changeAppearance(a.withPalette(it)) } }
+                                item("background-mixes") {
+                                    StudioCard {
+                                        val tasks = vm.discoveryTasks
+                                        ToggleRow(appText(R.string.ui_background_mixes), tasks.enabled, Glyph.Headphones, tasks::enable)
+                                        Hint(appText(R.string.ui_background_mixes_info))
+                                    }
+                                }
+                                item("author") { AuthorCredit() }
                             }
                             AppearanceTab.CONTROLS -> {
                                 item("layout") { LayoutEntry(vm) }
@@ -463,6 +496,7 @@ private fun PanelControls(a: Appearance, update: (Appearance) -> Unit) {
             SettingSlider(appText(R.string.ui_opacity), a.palette.opacity, 42..100) {
                 update(a.withPalette(a.palette.copy(opacity = it)))
             }
+            SettingSlider(localText("Блюр", "Blur", "Блюр"), a.panelBlur, 0..100) { update(a.copy(panelBlur = it)) }
         }
         SettingSlider(appText(R.string.ui_corner_radius), a.radius, 0..32, " dp") { update(a.copy(radius = it)) }
         ToggleRow(appText(R.string.ui_panel_borders), a.borders) { update(a.copy(borders = it)) }

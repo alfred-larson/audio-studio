@@ -57,7 +57,8 @@ data class LibraryTrack(
     val credit: String = "",
     val shared: Boolean = false,
     val tagTitle: String = "",
-    val number: Int = 0
+    val number: Int = 0,
+    val catalogOrigin: CatalogOrigin? = null
 ) {
     val remote get() = uri.startsWith(ARCHIVE_REF) || uri.startsWith(LINK_REF) || uri.startsWith(SERVER_REF) || uri.startsWith(DAV_REF)
     internal val cacheKey by lazy(LazyThreadSafetyMode.PUBLICATION) { offlineKey(uri) }
@@ -93,6 +94,7 @@ internal fun encodeTracks(tracks: List<LibraryTrack>): String = JSONArray().appl
         if (track.shared) put("shared", true)
         if (track.tagTitle.isNotBlank()) put("tagTitle", track.tagTitle)
         if (track.number > 0) put("number", track.number)
+        if (track.online) track.catalogOrigin?.let { put("catalog", it.record()) }
     })
 }.toString()
 
@@ -108,7 +110,7 @@ internal fun decodeTracks(text: String): List<LibraryTrack> {
             add(LibraryTrack(uri, name, item.optString("folder"), item.optBoolean("online", false),
                 item.optString("artist"), item.optString("album"), item.optInt("seconds", 0).coerceAtLeast(0),
                 item.optString("credit"), item.optBoolean("shared", false), item.optString("tagTitle"),
-                item.optInt("number", 0).coerceIn(0, 99_999)))
+                item.optInt("number", 0).coerceIn(0, 99_999), item.optJSONArray("catalog").catalogOrigin()))
         }
     }
 }

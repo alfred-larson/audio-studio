@@ -30,13 +30,21 @@ internal object StudioLocales {
     lateinit var resources: Resources
         private set
 
-    private fun language(context: Context): StudioLanguage {
-        val requested = if (Build.VERSION.SDK_INT >= 33) {
-            context.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)?.language
-        } else {
-            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString("tag", null)
+    fun initialize(application: Context) {
+        val prefs = application.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val saved = prefs.getString("tag", null)
+        val requested = if (Build.VERSION.SDK_INT >= 33)
+            application.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)?.language
+        else null
+        val selected = StudioLanguage.atLaunch(requested, saved) {
+            application.resources.configuration.locales[0].language
         }
-        return StudioLanguage.from(requested ?: context.resources.configuration.locales[0].language)
+        if (saved != selected.tag) prefs.edit().putString("tag", selected.tag).apply()
+        applyLanguage(application, selected)
+        if (Build.VERSION.SDK_INT >= 33 && requested == null) {
+            application.getSystemService(LocaleManager::class.java)?.applicationLocales =
+                LocaleList.forLanguageTags(selected.tag)
+        }
     }
 
     private fun localized(context: Context, selected: StudioLanguage): Context {
@@ -46,26 +54,44 @@ internal object StudioLocales {
         return context.createConfigurationContext(config)
     }
 
-    fun activityContext(context: Context): Context =
-        if (Build.VERSION.SDK_INT >= 33) context else localized(context, language(context))
+    fun activityContext(context: Context): Context = localized(context, StudioLanguage.current)
 
-    fun refresh(application: Context) {
-        val selected = language(application)
+    private fun applyLanguage(application: Context, selected: StudioLanguage) {
         resources = localized(application, selected).resources
         StudioLanguage.current = selected
     }
 
-    fun select(context: Context, selected: StudioLanguage) {
+    fun refresh(application: Context) {
+        // A manual change in Android's per-app language settings also recreates
+        // the activity. An empty preference must never re-enable auto-detection.
         if (Build.VERSION.SDK_INT >= 33) {
-            context.getSystemService(LocaleManager::class.java)?.applicationLocales =
-                LocaleList.forLanguageTags(selected.tag)
-        } else {
-            val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
-                .filterIsInstance<Activity>().firstOrNull() ?: return
-            activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                .edit().putString("tag", selected.tag).apply()
-            activity.recreate()
+            val requested = application.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)?.language
+            val override = StudioLanguage.entries.firstOrNull { it.tag == requested }
+            if (override != null && override != StudioLanguage.current) {
+                application.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                    .edit().putString("tag", override.tag).apply()
+                applyLanguage(application, override)
+                return
+            }
         }
+        resources = localized(application, StudioLanguage.current).resources
+    }
+
+    fun select(context: Context, selected: StudioLanguage) {
+        if (selected == StudioLanguage.current) return
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putString("tag", selected.tag).apply()
+        applyLanguage(context.applicationContext, selected)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val manager = context.getSystemService(LocaleManager::class.java)
+            if (manager != null && !manager.applicationLocales.isEmpty) {
+                manager.applicationLocales = LocaleList.forLanguageTags(selected.tag)
+                return
+            }
+            manager?.applicationLocales = LocaleList.forLanguageTags(selected.tag)
+        }
+        generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()?.recreate()
     }
 }
 
