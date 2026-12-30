@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-label="Audio Studio">
+  <rect x="1" y="1" width="106" height="106" rx="31" fill="#050505" stroke="#797680" stroke-width="1"/>
+  <path d="M24 48v12M34 38v32M44 28v52M54 42v24M64 24v60M74 36v36M84 47v14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+</svg>

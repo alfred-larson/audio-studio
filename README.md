@@ -1,20 +1,61 @@
-# Audio Studio
+<p align="center">
+  <img src="docs/icon.svg" width="88" height="88" alt="">
+</p>
+<h1 align="center">Audio Studio</h1>
+<p align="center">An Android music player with a built-in audio editor.</p>
+<p align="center">
+  <strong>English</strong> · <a href="README.ru.md">Русский</a>
+</p>
+<p align="center">
+  <a href="../../releases/latest"><strong>Download APK</strong></a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#build-from-source">Build from source</a>
+</p>
 
-Аудиоплеер и редактор для Android 8.0 и новее. Интерфейс написан на Kotlin и Jetpack Compose, обработка звука на C++17 с Oboe.
+Open a track, slow down a difficult passage and loop it while you adjust the sound. Save the settings as a preset, come back to the project later or export a new audio file.
 
-## Сборка
+## Features
 
-Понадобятся JDK 17, Android SDK 35, NDK 28.2.13676358 и CMake 3.22.1. Укажите путь к SDK через `ANDROID_HOME` или `sdk.dir` в локальном файле `local.properties`.
+- **Playback** — Build playlists, queue tracks, and switch between gapless playback and crossfade. Follow synchronized lyrics where available.
+- **Library** — Play files on your device, open direct HTTPS audio links or connect a WebDAV or Jellyfin library.
+- **Live analysis** — Watch the waveform, spectrum, peak meters and stereo field. The BPM display follows playback speed.
+- **Editing** — Trim a section, snap to beats, adjust pitch and speed independently, and compare your changes with the original.
+- **Effects** — Shape the sound with EQ, reverb, delay, compression, stereo balance and 8D motion.
+- **Export** — Save as WAV, FLAC, ALAC, AIFF, MP3, AAC, M4A, Ogg Vorbis or Opus.
+- **Appearance** — Choose a light or dark theme, change the typeface and arrange the editor controls. Power saving keeps the audio meters active.
+
+The interface is available in English, Russian and Ukrainian.
+
+## Installation
+
+Audio Studio runs on Android 8.0 or later. Open the [latest release](../../releases/latest) and download **one APK**.
+
+| APK | Choose this for |
+| --- | --- |
+| `arm64-v8a` | Most modern Android phones and tablets |
+| `x86_64` | 64-bit x86 devices and Android emulators |
+| `universal` | Either of the two architectures above if you are unsure |
+
+Open the downloaded APK and follow the Android installation prompts. To update, install the new APK over the existing app. Your library and projects stay in place.
+
+## Build from source
+
+Use JDK 17, Android SDK 35, NDK 28.2.13676358 and CMake 3.22.1. Set `ANDROID_HOME` or specify `sdk.dir` in `local.properties`.
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-Файл `app/build/outputs/apk/debug/app-debug.apk` содержит версии для arm64-v8a и x86_64. Вариант `benchmark` включает оптимизацию R8 и использует локальный отладочный ключ. Для установки обновления нужна та же подпись, что и у установленного приложения.
+The debug APK is written to `app/build/outputs/apk/debug/`. To generate unsigned release APKs for both architectures and a universal APK, run the following command.
 
-## Проверка обработки звука
+```sh
+./gradlew -PsplitApks=true :app:assembleRelease
+```
 
-После сборки Android Gradle сохраняет заголовки Oboe в кэше. Запустите тесты на компьютере с компилятором C++17.
+<details>
+<summary>Run the native audio tests</summary>
+
+Build the Android app first so that Gradle downloads the Oboe headers. Then use a C++17 compiler on your computer.
 
 ```sh
 cmake -S app/src/test/cpp -B build/native-tests
@@ -22,6 +63,4 @@ cmake --build build/native-tests
 ctest --test-dir build/native-tests --output-on-failure
 ```
 
-## Содержимое репозитория
-
-Ключи подписи, личные медиафайлы, учётные данные и экспортированные журналы храните вне Git. Лицензии сторонних компонентов находятся в [app/src/main/assets/licenses](app/src/main/assets/licenses).
+</details>
