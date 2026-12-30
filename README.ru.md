@@ -7,7 +7,7 @@
   <a href="README.md">English</a> · <strong>Русский</strong>
 </p>
 <p align="center">
-  <a href="../../releases/latest"><strong>Скачать APK</strong></a> ·
+  <a href="https://github.com/alfred-larson/audio-studio/releases/latest"><strong>Скачать APK</strong></a> ·
   <a href="#установка">Установка</a> ·
   <a href="#сборка-из-исходного-кода">Сборка из исходного кода</a>
 </p>
@@ -28,7 +28,7 @@
 
 ## Установка
 
-Поддерживается Android 8.0 и новее. Откройте [последний релиз](../../releases/latest) и скачайте **один APK**.
+Поддерживается Android 8.0 и новее. Откройте [последний релиз](https://github.com/alfred-larson/audio-studio/releases/latest) и скачайте **один APK**.
 
 | APK | Для каких устройств |
 | --- | --- |

@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val studioAbis = listOf("arm64-v8a", "x86_64")
+val separateApks = providers.gradleProperty("splitApks").orNull.toBoolean()
+
 android {
     namespace = "studio.audio"
 
@@ -20,12 +23,7 @@ android {
         versionCode = 637
         versionName = "6.28.1"
 
-        ndk {
-            abiFilters += listOf(
-                "arm64-v8a",
-                "x86_64"
-            )
-        }
+        if (!separateApks) ndk { abiFilters += studioAbis }
 
         externalNativeBuild {
             cmake {
@@ -40,6 +38,17 @@ android {
                     "-DANDROID_STL=c++_shared"
                 )
             }
+        }
+    }
+
+    // Keep a single APK for local development. Build all three release
+    // artifacts from the same sources with -PsplitApks=true.
+    splits {
+        abi {
+            isEnable = separateApks
+            reset()
+            include(*studioAbis.toTypedArray())
+            isUniversalApk = separateApks
         }
     }
 
@@ -95,7 +104,10 @@ android {
 
     packaging {
         jniLibs {
-            pickFirsts += "**/libc++_shared.so"
+            // Some AARs contain 32-bit libraries even though our audio engine
+            // only builds for 64-bit Android. Keep them out of the universal APK.
+            excludes += listOf("**/armeabi-v7a/**", "**/x86/**")
+            pickFirsts += studioAbis.map { "**/$it/libc++_shared.so" }
             useLegacyPackaging = true
         }
 

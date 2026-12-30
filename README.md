@@ -7,7 +7,7 @@
   <strong>English</strong> · <a href="README.ru.md">Русский</a>
 </p>
 <p align="center">
-  <a href="../../releases/latest"><strong>Download APK</strong></a> ·
+  <a href="https://github.com/alfred-larson/audio-studio/releases/latest"><strong>Download APK</strong></a> ·
   <a href="#installation">Installation</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
@@ -28,7 +28,7 @@ The interface is available in English, Russian and Ukrainian.
 
 ## Installation
 
-Audio Studio runs on Android 8.0 or later. Open the [latest release](../../releases/latest) and download **one APK**.
+Audio Studio runs on Android 8.0 or later. Open the [latest release](https://github.com/alfred-larson/audio-studio/releases/latest) and download **one APK**.
 
 | APK | Choose this for |
 | --- | --- |
