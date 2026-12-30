@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
                     LocalVisualMode provides mode
                 ) {
                     Box(Modifier.fillMaxSize()) {
+                        PanelParallax(appearance)
                         StudioBackdrop(vm, thermal)
                         StudioScreen(vm, ::finishAndRemoveTask)
                     }

@@ -97,14 +97,15 @@ internal class DiscoveryCache(context: Context, val site: SearchSite) {
 /** No player, audio downloads or artwork requests are needed to build a mix. */
 internal suspend fun buildDiscovery(
     site: SearchSite, library: List<TasteSeed>, state: TasteState, youtube: YoutubeRepository,
-    connected: Boolean, peers: List<TasteRadio>, background: Boolean = false
+    connected: Boolean, peers: List<TasteRadio>, background: Boolean = false,
+    onRetry: suspend () -> Unit = {}
 ): DiscoveryResult = withContext(Dispatchers.Default) {
     val now = System.currentTimeMillis()
     val music = lazy { YoutubeMusicMetadata() }
     val band = lazy { BandcampRadio(background = background) }
     val provider = when (site) {
         SearchSite.YOUTUBE -> RadioLoader { music.value.radio(it, now) }
-        SearchSite.SOUNDCLOUD -> SoundCloudRadio(now, youtube::matchSoundCloud, youtube::relatedSoundCloud)
+        SearchSite.SOUNDCLOUD -> SoundCloudRadio(now, youtube::matchSoundCloud, youtube::relatedSoundCloud, onRetry)
         SearchSite.BANDCAMP -> RadioLoader { band.value.radio(it, now) }
     }
     val load = when {

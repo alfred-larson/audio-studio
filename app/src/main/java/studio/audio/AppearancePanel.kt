@@ -1,6 +1,9 @@
 package studio.audio
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,6 +82,21 @@ private fun PowerSavingControl(vm: StudioViewModel) {
 @Composable
 fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
     val a = vm.appearance
+    val context = LocalContext.current
+    var pendingKind by rememberSaveable { mutableStateOf(BackdropKind.PHOTO) }
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) vm.backdrop.choose(pendingKind, uri)
+    }
+    fun choose(kind: BackdropKind) {
+        pendingKind = kind
+        val filter = if (kind == BackdropKind.VIDEO) PickVisualMedia.VideoOnly else PickVisualMedia.ImageOnly
+        try {
+            picker.launch(PickVisualMediaRequest(filter))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, localText("Галерея недоступна", "Gallery unavailable", "Галерея недоступна"),
+                Toast.LENGTH_SHORT).show()
+        }
+    }
     val simple = LocalVisualMode.current.simple
     val usableWidth = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale
     val columns = when {
@@ -125,23 +143,26 @@ fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
                                         }
                                     }
                                 } else {
-                                    item("visuals") { VisualChooser(a, vm::changeAppearance) }
-                                    item("snow") {
+                                    item("visuals") { VisualChooser(a, vm.backdrop, ::choose, vm::changeAppearance) }
+                                    item("particles") {
                                         StudioCard {
-                                            ToggleRow(appText(R.string.ui_snow), a.snow) { vm.changeAppearance(a.copy(snow = it)) }
-                                            if (a.snow) {
-                                                SettingSlider(appText(R.string.ui_snow_density), a.snowDensity, 10..250) {
-                                                    vm.changeAppearance(a.copy(snowDensity = it))
+                                            ToggleRow(appText(R.string.ui_background_particles), a.particles) { vm.changeAppearance(a.copy(particles = it)) }
+                                            if (a.particles) {
+                                                ChoiceRow(ParticleStyle.entries.map { it.title }, a.particleStyle.title) { caption ->
+                                                    vm.changeAppearance(a.copy(particleStyle = ParticleStyle.entries.first { it.title == caption }))
                                                 }
-                                                SettingSlider(appText(R.string.ui_snow_speed), a.snowSpeed, 25..300) {
-                                                    vm.changeAppearance(a.copy(snowSpeed = it))
+                                                SettingSlider(appText(R.string.ui_background_particles_density), a.particleDensity, 10..250) {
+                                                    vm.changeAppearance(a.copy(particleDensity = it))
                                                 }
-                                            } else if (!a.visuals.enabled) {
+                                                SettingSlider(appText(R.string.ui_background_particles_speed), a.particleSpeed, 25..300) {
+                                                    vm.changeAppearance(a.copy(particleSpeed = it))
+                                                }
+                                            } else if (!a.visuals.enabled && vm.backdrop.selected == null) {
                                                 Hint(appText(R.string.ui_the_background_is_static_change_colors_and))
                                             }
                                         }
                                     }
-                                    if (a.visuals.enabled) {
+                                    if (a.visuals.enabled && vm.backdrop.selected == null) {
                                         item("render") { RenderControls(vm) }
                                     }
                                 }
@@ -277,10 +298,54 @@ private fun SettingSlider(
 }
 
 @Composable
-private fun VisualChooser(a: Appearance, update: (Appearance) -> Unit) {
+private fun VisualChooser(
+    a: Appearance,
+    backdrop: BackdropStore,
+    choose: (BackdropKind) -> Unit,
+    update: (Appearance) -> Unit
+) {
     val v = a.visuals
     val haptics = rememberPixelHaptics()
     StudioCard {
+        val theme = localText("Тема", "Theme", "Тема")
+        val photo = localText("Фото", "Photo", "Фото")
+        val video = localText("Видео", "Video", "Відео")
+        val active = backdrop.selected?.kind
+        val selected = when (active) {
+            BackdropKind.PHOTO -> photo
+            BackdropKind.VIDEO -> video
+            null -> theme
+        }
+        ChoiceRow(listOf(theme, photo, video), selected) { choice ->
+            haptics.click()
+            when (choice) {
+                theme -> backdrop.useTheme()
+                video -> choose(BackdropKind.VIDEO)
+                photo -> choose(BackdropKind.PHOTO)
+            }
+        }
+        if (backdrop.unavailable) {
+            Text(localText("Не удалось открыть фон. Выберите другой файл.",
+                "Couldn’t open this background. Choose another file.",
+                "Не вдалося відкрити фон. Виберіть інший файл."),
+                color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        }
+        if (active != null) {
+            TextButton(onClick = { choose(active) }) {
+                StudioIcon(Glyph.FolderOpen, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (active == BackdropKind.VIDEO) localText("Заменить видео", "Change video", "Замінити відео")
+                    else localText("Заменить фото", "Change photo", "Замінити фото"))
+            }
+            if (active == BackdropKind.VIDEO) {
+                Hint(localText("Видео повторяется без звука.", "The video loops without sound.",
+                    "Відео повторюється без звуку."))
+            }
+            SettingSlider(appText(R.string.ui_background_brightness), v.brightness, 10..100) {
+                update(a.copy(visuals = v.copy(brightness = it)))
+            }
+            return@StudioCard
+        }
         ToggleRow(appText(R.string.ui_music_visualizer), v.enabled) {
             update(a.copy(visuals = v.copy(enabled = it)))
         }
@@ -500,6 +565,16 @@ private fun PanelControls(a: Appearance, update: (Appearance) -> Unit) {
         }
         SettingSlider(appText(R.string.ui_corner_radius), a.radius, 0..32, " dp") { update(a.copy(radius = it)) }
         ToggleRow(appText(R.string.ui_panel_borders), a.borders) { update(a.copy(borders = it)) }
+        if (!LocalVisualMode.current.simple && a.animations) {
+            ToggleRow(localText("Наклон плашек", "Panel tilt", "Нахил панелей"), a.panelTilt) {
+                update(a.copy(panelTilt = it, parallax = if (it && a.parallax == 0) 35 else a.parallax))
+            }
+            if (a.panelTilt) {
+                SettingSlider(localText("3D-параллакс", "3D parallax", "3D-паралакс"), a.parallax, 0..100) {
+                    update(a.copy(parallax = it))
+                }
+            }
+        }
     }
 }
 

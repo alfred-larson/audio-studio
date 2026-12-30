@@ -121,9 +121,10 @@ data class Appearance(
     val night: Palette = Palette(StudioLook.MIDNIGHT),
     val day: Palette = Palette(StudioLook.PEARL),
     val visuals: VisualOptions = VisualOptions(),
-    val snow: Boolean = false,
-    val snowDensity: Int = 100,
-    val snowSpeed: Int = 100,
+    val particles: Boolean = false,
+    val particleStyle: ParticleStyle = ParticleStyle.SNOW,
+    val particleDensity: Int = 100,
+    val particleSpeed: Int = 100,
     val font: StudioFont = StudioFont.SYSTEM,
     val textScale: Int = 100,
     val radius: Int = 20,
@@ -141,10 +142,13 @@ data class Appearance(
     val glassHighlights: Int = 70,
     val glassTint: Int = 52,
     val glassRimWidth: Int = 34,
-    val panelBlur: Int = 0
+    val panelBlur: Int = 0,
+    val panelTilt: Boolean = true,
+    val parallax: Int = 35
 ) {
     val palette get() = if (dark) night else day
     val panelEffects get() = liquidGlass || panelBlur > 0
+    val tiltActive get() = panelTilt && animations && parallax > 0
     val blurDp get() = panelBlur.coerceIn(0, 100) * .32f
 
     fun withPalette(value: Palette): Appearance =
@@ -154,16 +158,16 @@ data class Appearance(
         val other = if (dark) day else night
         val next = withPalette(if (other.look == palette.look) other else palette.look.palette(!dark))
         if (palette.look != StudioLook.LAVENDER) return next
-        // Lavender has different motion and snow in each mode. Keep the two
+        // Lavender has different motion and particles in each mode. Keep the two
         // colour palettes current even when restoring the other mode's edits.
         val pair = saved?.takeIf { it.dark == next.dark && it.palette.look == StudioLook.LAVENDER }
             ?: lavender(next.dark)
-        return pair.copy(day = next.day, night = next.night)
+        return pair.copy(day = next.day, night = next.night, panelTilt = panelTilt, parallax = parallax)
     }
 
     fun withLook(look: StudioLook): Appearance {
         val design = when (look) {
-            StudioLook.LAVENDER -> return lavender(dark)
+            StudioLook.LAVENDER -> return lavender(dark).copy(panelTilt = panelTilt, parallax = parallax)
             StudioLook.AMOLED -> LookDesign(VisualStyle.PARTICLES, 0, 0, glass = false)
             StudioLook.MIDNIGHT -> LookDesign(VisualStyle.AURORA, 1, 62, tint = 68)
             StudioLook.NEON -> LookDesign(VisualStyle.PLASMA, 1, 64, split = 38, tint = 72)
@@ -180,10 +184,11 @@ data class Appearance(
             StudioLook.AFTERGLOW -> LookDesign(VisualStyle.AURORA, 2, 74, tint = 62)
             StudioLook.FROST -> LookDesign(VisualStyle.MESH, 2, 74, depth = 28, split = 8)
         }
-        // A colour or font edit must not carry Lavender's snow and boosted
+        // A colour or font edit must not carry Lavender's particles and boosted
         // motion into a different look. Preserve device and accessibility choices.
         val source = if (palette.look == StudioLook.LAVENDER) Appearance(
             dark = dark, textScale = textScale, iconScale = iconScale, animations = animations,
+            panelTilt = panelTilt, parallax = parallax,
             visuals = visuals.copy(response = 100, speed = 100)
         ) else this
         return source.copy(
@@ -207,9 +212,9 @@ data class Appearance(
                 style = VisualStyle.FLUID, preset = 3, brightness = 90,
                 response = if (dark) 200 else 100, speed = if (dark) 200 else 100
             ),
-            snow = dark, snowDensity = if (dark) 250 else 100, snowSpeed = if (dark) 300 else 100,
+            particles = dark, particleDensity = if (dark) 250 else 100, particleSpeed = if (dark) 300 else 100,
             liquidGlass = true, glassDepth = 180, glassDispersion = 100, glassHighlights = 100,
-            glassRimWidth = 164, glassTint = 33,
+            glassRimWidth = 164, glassTint = 33, panelBlur = 25,
             radius = 32, buttonRadius = 32, font = StudioFont.UNBOUNDED,
             animationSpeed = if (dark) 50 else 100
         )
@@ -222,7 +227,7 @@ data class Appearance(
     internal fun forDisplay(mode: VisualMode): Appearance {
         if (!mode.simple) return this
         return withPalette(palette.copy(gradient = GradientMode.SOLID, opacity = 100))
-            .copy(visuals = visuals.copy(enabled = false, hdr = false), snow = false, liquidGlass = false, panelBlur = 0)
+            .copy(visuals = visuals.copy(enabled = false, hdr = false), particles = false, liquidGlass = false, panelBlur = 0, parallax = 0)
     }
 }
 
@@ -295,9 +300,11 @@ class AppearanceStore(private val prefs: SharedPreferences) {
         val a = if (revision < 627) previous else preset
         val v = a.visuals
         val style = readEnum("style", v.style)
+        val night = readPalette("night", a.night)
+        val day = readPalette("day", a.day)
+        val lavender = (if (dark) night else day).look == StudioLook.LAVENDER
         val loaded = a.copy(
-            night = readPalette("night", a.night),
-            day = readPalette("day", a.day),
+            night = night, day = day,
             visuals = v.copy(
                 enabled = prefs.getBoolean("look_visuals", v.enabled),
                 style = style,
@@ -312,9 +319,10 @@ class AppearanceStore(private val prefs: SharedPreferences) {
                 nativeResolution = prefs.getBoolean("look_native", v.nativeResolution),
                 version = readEnum("visual_version", v.version).takeIf { it in style.versions } ?: v.version
             ),
-            snow = prefs.getBoolean("winter_snow", a.snow),
-            snowDensity = number("density", a.snowDensity, 10..250),
-            snowSpeed = number("snow_speed", a.snowSpeed, 25..300),
+            particles = prefs.getBoolean("winter_snow", a.particles),
+            particleStyle = readEnum("particle_style", ParticleStyle.SNOW),
+            particleDensity = number("density", a.particleDensity, 10..250),
+            particleSpeed = number("snow_speed", a.particleSpeed, 25..300),
             font = readEnum("font", a.font),
             textScale = number("text_scale", a.textScale, 85..125),
             radius = number("radius", a.radius, 0..32),
@@ -332,7 +340,9 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             glassHighlights = number("glass_highlights", a.glassHighlights, 0..100),
             glassTint = number("glass_tint", a.glassTint, 0..100),
             glassRimWidth = number("glass_rim_width", a.glassRimWidth, 8..164),
-            panelBlur = number("panel_blur", 0, 0..100)
+            panelBlur = number("panel_blur", if (lavender) preset.panelBlur else 0, 0..100),
+            panelTilt = prefs.getBoolean("look_panel_tilt", a.panelTilt),
+            parallax = number("parallax", a.parallax, 0..100)
         )
         if (revision >= 627 || loaded.palette.look != StudioLook.LAVENDER) return loaded
         val migrated = if (revision < 624) migrateLegacy(loaded, previous) else loaded
@@ -401,9 +411,12 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             putInt("look_glass_tint", a.glassTint)
             putInt("look_glass_rim_width", a.glassRimWidth)
             putInt("look_panel_blur", a.panelBlur)
-            putBoolean("winter_snow", a.snow)
-            putInt("look_density", a.snowDensity)
-            putInt("look_snow_speed", a.snowSpeed)
+            putInt("look_parallax", a.parallax)
+            putBoolean("look_panel_tilt", a.panelTilt)
+            putBoolean("winter_snow", a.particles)
+            putString("look_particle_style", a.particleStyle.name)
+            putInt("look_density", a.particleDensity)
+            putInt("look_snow_speed", a.particleSpeed)
             putString("look_font", a.font.name)
             putInt("look_text_scale", a.textScale)
             putInt("look_radius", a.radius)

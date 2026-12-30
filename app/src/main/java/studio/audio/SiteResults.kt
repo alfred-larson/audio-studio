@@ -64,7 +64,10 @@ internal fun LazyListScope.siteGroup(
     }
     if (!more && (reply.loading || reply.issue != null || reply.rows.isEmpty())) item("status/$site") {
         when {
-            reply.loading -> SiteProgress(attempt::cancel)
+            reply.loading -> {
+                if (reply.retrying) Text(soundCloudRetryLabel, style = MaterialTheme.typography.bodyMedium)
+                SiteProgress(attempt::cancel)
+            }
             reply.issue != null -> {
                 val message = when (reply.issue) {
                     SiteIssue.CANCELED -> R.string.ui_operation_canceled

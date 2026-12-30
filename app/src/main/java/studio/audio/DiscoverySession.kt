@@ -119,7 +119,11 @@ internal suspend fun discover(
     }
 
     val maxProbes = if (site == SearchSite.YOUTUBE) budget else minOf(budget, 4)
-    val waitMs = if (site == SearchSite.YOUTUBE) 12_000L else 32_000L
+    val waitMs = when (site) {
+        SearchSite.YOUTUBE -> 12_000L
+        SearchSite.SOUNDCLOUD -> if (loadLimit == null) 58_000L else 32_000L
+        SearchSite.BANDCAMP -> 32_000L
+    }
     val pending = if (maxProbes == 0) mutableListOf() else
         profile.plan(now, random, minOf(DISCOVERY_MAX_RADIOS, maxProbes + 8)).toMutableList()
     val results = ArrayList<Attempt>()

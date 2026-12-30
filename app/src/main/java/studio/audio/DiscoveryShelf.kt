@@ -10,6 +10,7 @@ internal class DiscoveryFeed(val site: SearchSite, val cache: DiscoveryCache) {
     val state get() = cache.state
     var excluded by mutableStateOf(emptySet<String>())
     var generating by mutableStateOf(false)
+    var retrying by mutableStateOf(false)
     var notice by mutableStateOf<String?>(null)
     var needsMusic by mutableStateOf(false)
     val message get() = if (cache.saveFailed) appText(R.string.ui_couldnt_save_this_mix_on_the_device) else notice
@@ -118,7 +119,10 @@ internal class DiscoveryShelf(
     fun stop() {
         operation?.cancel()
         operation = null
-        all.values.forEach { it.generating = false }
+        all.values.forEach {
+            it.generating = false
+            it.retrying = false
+        }
         loading = false
         undo = null
     }
@@ -138,6 +142,7 @@ internal class DiscoveryShelf(
         undo = null
         for (feed in current) {
             feed.generating = true
+            feed.retrying = false
             feed.needsMusic = false
             feed.notice = null
         }
@@ -150,7 +155,9 @@ internal class DiscoveryShelf(
                     try {
                         if (!opened || feed.site !in network.sites) return@feedJob
                         val snapshot = feed.state
-                        val result = buildDiscovery(feed.site, local, snapshot, app.catalogAudio, connected, tasks.peers(feed.site))
+                        val result = buildDiscovery(feed.site, local, snapshot, app.catalogAudio, connected, tasks.peers(feed.site)) {
+                            withContext(Dispatchers.Main.immediate) { feed.retrying = true }
+                        }
                         ensureActive()
                         if (!opened || feed.site !in network.sites || snapshot !== feed.state) return@feedJob
                         feed.cache.publish(result.state, scope)
@@ -160,7 +167,10 @@ internal class DiscoveryShelf(
                     } catch (_: Exception) {
                         feed.notice = appText(R.string.ui_mix_unavailable, feed.site.mixTitle)
                     } finally {
-                        if (isActive) feed.generating = false
+                        if (isActive) {
+                            feed.generating = false
+                            feed.retrying = false
+                        }
                     }
                 }
             } catch (cancel: CancellationException) {

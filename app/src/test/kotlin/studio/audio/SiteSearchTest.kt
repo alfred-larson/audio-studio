@@ -87,7 +87,23 @@ class SiteSearchTest {
         check(ready.reply.rows.single().id == 5L)
     }
 
-    @Test fun timeoutsAllowAnIndependentRetry() = runBlocking {
+    @Test fun replacingAQueryDuringBackoffCancelsItsRetry() = runBlocking {
+        val terms = mutableListOf<String>()
+        val lookup = SiteLookup(this, { q, _ ->
+            terms += q
+            if (q == "first") throw IOException("connection reset")
+            SitePage(listOf(track(sc, 3)))
+        })
+        lookup.submit("first", setOf(sc))
+        yield()
+        check(lookup.attempts.single().reply.loading)
+        lookup.submit("second", setOf(sc))
+        yield()
+        check(terms == listOf("first", "second"))
+        check(lookup.attempts.single().reply.rows.single().id == 3L)
+    }
+
+    @Test fun aTimedOutPageRetriesWithoutAnotherTap() = runBlocking {
         var calls = 0
         val lookup = SiteLookup(this, { _, _ ->
             if (++calls == 1) awaitCancellation()
@@ -96,10 +112,8 @@ class SiteSearchTest {
         lookup.submit("rain", setOf(sc, bc))
         val attempt = lookup.attempts.first()
         withTimeout(3_000L) { while (attempt.reply.loading) yield() }
-        check(attempt.reply.issue == SiteIssue.TIMEOUT && lookup.attempts.last().reply.issue == null)
-        attempt.load()
-        yield()
-        check(attempt.reply.rows.size == 1 && attempt.reply.issue == null)
+        check(calls == 2 && attempt.reply.rows.size == 1 && attempt.reply.issue == null)
+        check(lookup.attempts.last().reply.issue == null)
     }
 
     @Test fun pagingRetainsRowsOnFailureAndStopsOnOverlappingPages() = runBlocking {
@@ -108,7 +122,7 @@ class SiteSearchTest {
             calls.add(offset)
             when (calls.size) {
                 1 -> SitePage(listOf(track(sc, 1), track(sc, 2)), 2)
-                2 -> throw IOException("network unavailable")
+                2, 3 -> throw IOException("network unavailable")
                 else -> SitePage(listOf(track(sc, 2), track(sc, 3)), offset + 2)
             }
         })
@@ -117,7 +131,7 @@ class SiteSearchTest {
         val attempt = lookup.attempts.single()
         attempt.load()
         attempt.load()
-        yield()
+        withTimeout(3_000L) { while (attempt.reply.loading) yield() }
         check(attempt.reply.issue == SiteIssue.FAILED && attempt.reply.rows.size == 2)
         attempt.load()
         yield()
@@ -127,7 +141,7 @@ class SiteSearchTest {
         check(attempt.reply.next == null)
         attempt.load()
         yield()
-        check(calls == listOf(0, 2, 2, 4))
+        check(calls == listOf(0, 2, 2, 2, 4))
     }
 
     @Test fun soundCloudUsesThePublicPageAndThumbnailOnly() {

@@ -7,6 +7,8 @@ uniform vec2 iResolution;
 uniform vec4 uLayout;
 uniform vec4 uPanels[16];
 uniform vec2 uClip[16];
+uniform vec4 uLean;
+uniform vec3 uUnrotate;
 uniform vec4 uOptics; // refraction, dispersion, highlight strength, edge width
 uniform float uBlur; // radius in scene pixels
 out vec4 outColor;
@@ -34,6 +36,13 @@ void main() {
         vec2 center = uPanels[i].xy;
         vec2 p = coord - center;
         vec2 h = uPanels[i].zw;
+        if (any(greaterThan(abs(p), h + 12.))) continue;
+        if (2. * h.x < uLayout.x - .1) {
+            p -= uLean.xy;
+            float extent = max(1., max(h.x, h.y) / 190.);
+            p = vec2(dot(p, uUnrotate.xy), p.y * uUnrotate.z);
+            p /= 1. - dot(p, uLean.zw) / (extent * extent);
+        }
         if (any(greaterThan(abs(p), h))) continue;
         float halfMin = min(h.x, h.y);
         float width = max(.01, min(uOptics.w, halfMin * .96));

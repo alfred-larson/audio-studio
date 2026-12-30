@@ -956,9 +956,9 @@
     <string name="ui_smooth">"Smooth"</string>
     <string name="ui_snap">"Snap"</string>
     <string name="ui_snap_to_beat">"Snap to beat"</string>
-    <string name="ui_snow">"Snow"</string>
-    <string name="ui_snow_density">"Snow density"</string>
-    <string name="ui_snow_speed">"Snow speed"</string>
+    <string name="ui_background_particles">"Particles"</string>
+    <string name="ui_background_particles_density">"Density"</string>
+    <string name="ui_background_particles_speed">"Speed"</string>
     <string name="ui_solid_background_without_snow_or_glass_the">"Solid background without snow or glass. The waveform and spectrum keep their frame rate."</string>
     <string name="ui_some_lines_are_missing_try_translating_again">"Some lines are missing. Try translating again."</string>
     <string name="ui_some_projects_are_unavailable">"Some projects are unavailable"</string>

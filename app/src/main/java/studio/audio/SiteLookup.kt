@@ -12,10 +12,15 @@ import java.io.InterruptedIOException
 
 internal enum class SiteIssue { TIMEOUT, FAILED, CANCELED }
 
+internal val soundCloudRetryLabel get() = localText(
+    "Повторяем запрос к SoundCloud…", "Retrying SoundCloud…", "Повторюємо запит до SoundCloud…"
+)
+
 internal data class SiteReply(
     val rows: List<SiteTrack> = emptyList(),
     val next: Int? = 0,
     val loading: Boolean = false,
+    val retrying: Boolean = false,
     val issue: SiteIssue? = null
 )
 
@@ -46,12 +51,12 @@ internal class SiteLookup(
                 val limit = if (site == SearchSite.SOUNDCLOUD && offset == 0) timeoutMs
                             else minOf(timeoutMs, 23_000L)
                 val page = try {
-                    withTimeoutOrNull(limit) {
-                        when (site) {
-                            SearchSite.SOUNDCLOUD -> soundCloud(term, offset)
-                            SearchSite.BANDCAMP -> bandcamp(term)
-                            SearchSite.YOUTUBE -> error("YouTube has its own search")
-                        }
+                    when (site) {
+                        SearchSite.SOUNDCLOUD -> soundCloudRequest(limit, onRetry = {
+                            reply = reply.copy(retrying = true)
+                        }) { soundCloud(term, offset) }
+                        SearchSite.BANDCAMP -> withTimeoutOrNull(limit) { bandcamp(term) }
+                        SearchSite.YOUTUBE -> error("YouTube has its own search")
                     }
                 } catch (e: Exception) {
                     ensureActive()
@@ -71,7 +76,7 @@ internal class SiteLookup(
 
         fun cancel() {
             job?.cancel()
-            if (reply.loading) reply = reply.copy(loading = false, issue = SiteIssue.CANCELED)
+            if (reply.loading) reply = reply.copy(loading = false, retrying = false, issue = SiteIssue.CANCELED)
         }
     }
 

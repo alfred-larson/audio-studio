@@ -24,7 +24,8 @@ Open a track, slow down a difficult passage and loop it while you adjust the sou
 - **Editing** — Trim a section, snap to beats, adjust pitch and speed independently, and compare your changes with the original.
 - **Effects** — Shape the sound with EQ, reverb, delay, compression, stereo balance and 8D motion.
 - **Export** — Save as WAV, FLAC, ALAC, AIFF, MP3, AAC, M4A, Ogg Vorbis or Opus.
-- **Appearance** — Choose a light or dark theme, adjust the blur behind panels, change the typeface and arrange the editor controls. Power saving keeps the audio meters active.
+- **Appearance** — Choose a light or dark theme, change the typeface and arrange the editor controls. In **Style → Panels**, adjust background blur and 3D parallax, or switch off panel tilt.
+- **Background** — Pick a photo or loop a muted video from your gallery. Add snow, stars, pixel stars, fireflies, bubbles or comets. Choose **Theme** to return to the built-in background. Power saving pauses the effects and keeps the audio meters active.
 
 Background updates begin after you request a mix. Audio Studio aims to refresh it daily, or every six hours if you open the app often. Turn this off in **Appearance → Themes → Update For you in the background**.
 

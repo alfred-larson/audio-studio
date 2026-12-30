@@ -11,6 +11,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -26,100 +30,11 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.isActive
 
 import kotlin.math.*
-import kotlin.random.Random
-
-internal class SnowParticle(
-    var x: Float,
-    var y: Float,
-    val radius: Float,
-    val speed: Float,
-    val alpha: Float,
-    val phase: Float,
-    val crystal: Boolean
-)
-
-internal class SnowPhysics {
-    @Volatile private var targetX = 0f
-    @Volatile private var targetY = 1f
-    private var directionX = 0f
-    private var directionY = 1f
-    private var elapsed = 0f
-
-    val particles = Array(95) {
-        val depth = Random.nextFloat()
-
-        SnowParticle(
-            x = Random.nextFloat(),
-            y = Random.nextFloat(),
-            radius = 0.65f + depth * 1.35f,
-            speed = 21f + depth * 43f,
-            alpha = 0.31f + depth * 0.55f,
-            phase = Random.nextFloat() * 6.283185f,
-            crystal = it % 6 == 0
-        )
-    }
-
-    fun updateDirection(x: Float, y: Float, rotation: Int) {
-        var dx = -x
-        var dy = y
-
-        when (rotation) {
-            Surface.ROTATION_90 -> {
-                dx = y
-                dy = x
-            }
-            Surface.ROTATION_180 -> {
-                dx = x
-                dy = -y
-            }
-            Surface.ROTATION_270 -> {
-                dx = -y
-                dy = -x
-            }
-        }
-
-        val length = sqrt(dx * dx + dy * dy)
-
-        if (length < 1.5f) {
-            targetX = 0f
-            targetY = 0.25f
-            return
-        }
-
-        targetX = dx / length
-        targetY = dy / length
-    }
-
-    fun count(densityPercent: Int) = (38f * densityPercent / 100f).roundToInt().coerceIn(1, particles.size)
-
-    fun advance(seconds: Float, w: Float, h: Float, count: Int) {
-        if (w <= 0f || h <= 0f) return
-        elapsed += seconds
-
-        val smoothing = 1f - exp(-seconds / 0.16f)
-
-        directionX += (targetX - directionX) * smoothing
-        directionY += (targetY - directionY) * smoothing
-        for (index in 0 until count) {
-            val p = particles[index]
-            val drift = sin(elapsed * .85f + p.phase) * 6.5f
-            p.x += (p.speed * directionX + drift * directionY) * seconds / w
-            p.y += (p.speed * directionY - drift * directionX) * seconds / h
-            if (p.y > 1.035f || p.y < -.035f) {
-                p.y = if (p.y > 1f) -.035f else 1.035f
-                p.x = Random.nextFloat()
-            }
-            if (p.x > 1.035f || p.x < -.035f) {
-                p.x = if (p.x > 1f) -.035f else 1.035f
-                p.y = Random.nextFloat()
-            }
-        }
-    }
-}
 
 @Composable
-internal fun WinterSnow(
+internal fun BackgroundParticles(
     enabled: Boolean,
+    style: ParticleStyle,
     dark: Boolean,
     densityPercent: Int,
     speedPercent: Int,
@@ -133,7 +48,7 @@ internal fun WinterSnow(
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // One owner for particle motion: either the GL thread or the Compose frame loop.
-    val physics = remember(scene) { SnowPhysics() }
+    val physics = remember(scene, style) { ParticlePhysics(style) }
     val density = LocalDensity.current.density
     val revision = remember { mutableIntStateOf(0) }
     val speedFactor by rememberUpdatedState(speedPercent / 100f)
@@ -144,8 +59,9 @@ internal fun WinterSnow(
         context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     }
 
-    val sensor = remember(sensorManager) {
-        sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+    val sensor = remember(sensorManager, style) {
+        if (!style.followsGravity) null
+        else sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     }
 
@@ -172,7 +88,7 @@ internal fun WinterSnow(
 
             try {
                 if (scene != null) {
-                    scene.snow = physics
+                    scene.particles = physics
                     awaitCancellation()
                 }
                 while (isActive) {
@@ -192,18 +108,28 @@ internal fun WinterSnow(
                     revision.intValue++
                 }
             } finally {
-                if (scene != null && scene.snow === physics) scene.snow = null
+                if (scene != null && scene.particles === physics) scene.particles = null
                 sensorManager.unregisterListener(listener)
             }
         }
     }
 
-    if (scene == null) SnowCanvas(physics, count, revision, dark, modifier)
+    if (scene == null) ParticleCanvas(physics, count, revision, dark, modifier)
 }
 
 @Composable
-private fun SnowCanvas(physics: SnowPhysics, count: Int, revision: IntState, dark: Boolean, modifier: Modifier) {
-    val color = if (dark) Color.White else Color(0xFF506689)
+private fun ParticleCanvas(physics: ParticlePhysics, count: Int, revision: IntState, dark: Boolean, modifier: Modifier) {
+    val color = Color(physics.style.rgb(dark) or 0xff000000.toInt())
+    val star = remember {
+        Path().apply {
+            moveTo(0f, -1f)
+            quadraticTo(.04f, -.06f, 1f, 0f)
+            quadraticTo(.04f, .06f, 0f, 1f)
+            quadraticTo(-.04f, .06f, -1f, 0f)
+            quadraticTo(-.04f, -.06f, 0f, -1f)
+            close()
+        }
+    }
 
     val directions = remember {
         Array(6) { index ->
@@ -227,18 +153,47 @@ private fun SnowCanvas(physics: SnowPhysics, count: Int, revision: IntState, dar
             val radius = particle.radius * densityScale
             val paint = color.copy(alpha = particle.alpha)
 
-            if (particle.crystal) {
-                for (direction in directions) {
-                    drawLine(
-                        color = paint,
-                        start = center,
-                        end = center + direction * (radius * 1.8f),
-                        strokeWidth = 0.55f * densityScale,
-                        cap = StrokeCap.Round
-                    )
+            when (physics.style) {
+                ParticleStyle.SNOW -> if (particle.crystal) {
+                    for (direction in directions) {
+                        drawLine(paint, center, center + direction * (radius * 1.8f),
+                            strokeWidth = .55f * densityScale, cap = StrokeCap.Round)
+                    }
+                } else drawCircle(paint, radius, center)
+                ParticleStyle.STARS -> {
+                    drawCircle(paint.copy(alpha = particle.alpha * .09f), radius * .72f, center)
+                    withTransform({
+                        translate(center.x, center.y)
+                        scale(radius, radius, Offset.Zero)
+                    }) { drawPath(star, paint) }
                 }
-            } else {
-                drawCircle(color = paint, radius = radius, center = center)
+                ParticleStyle.PIXELS -> {
+                    val cell = max(.52f * densityScale, radius / 4.5f)
+                    if (!dark) drawCircle(Color(0xff584979).copy(alpha = particle.alpha * .22f), radius * .9f, center)
+                    drawRect(paint, center - Offset(radius, cell * .5f), Size(2f * radius, cell))
+                    drawRect(paint, center - Offset(cell * .5f, radius), Size(cell, 2f * radius))
+                    drawRect(paint, center - Offset(cell, cell) * 1.5f, Size(3f * cell, 3f * cell))
+                }
+                ParticleStyle.FIREFLIES -> {
+                    drawCircle(paint.copy(alpha = particle.alpha * .09f), radius, center)
+                    drawCircle(paint.copy(alpha = particle.alpha * .29f), radius * .55f, center)
+                    drawCircle(paint, radius * .19f, center)
+                }
+                ParticleStyle.BUBBLES -> {
+                    drawCircle(paint.copy(alpha = particle.alpha * .65f), radius * .87f, center,
+                        style = Stroke(width = radius * .11f))
+                    drawCircle(paint, radius * .13f, center - Offset(.37f, .44f) * radius)
+                }
+                ParticleStyle.COMETS -> {
+                    val axis = Offset(.6f, .8f) * radius
+                    val head = center + axis * .65f
+                    drawLine(paint.copy(alpha = particle.alpha * .18f), center - axis * .87f, head,
+                        radius * .08f, StrokeCap.Round)
+                    drawLine(paint.copy(alpha = particle.alpha * .46f), center - axis * .15f, head,
+                        radius * .11f, StrokeCap.Round)
+                    drawLine(paint, center + axis * .35f, head, radius * .13f, StrokeCap.Round)
+                    drawCircle(paint, radius * .11f, head)
+                }
             }
         }
     }

@@ -1,9 +1,15 @@
 package studio.audio
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLHandshakeException
 
 /** Only public search metadata. A page is never a temporary playback URL. */
 @ConsistentCopyVisibility
@@ -102,25 +108,79 @@ internal fun matchListing(seed: TasteSong, site: SearchSite, rows: List<SiteTrac
         ?: matchingRecording(seed, options.filterNot { it.first }.map { it.second }))?.listing
 }
 
+private val cloudStatus = Regex("""(?i)\bHTTP(?:/\d(?:\.\d)?)? (?:Error )?([45]\d\d)\b""")
+private val cloudNetworkFailure = Regex(
+    """(?i)timed? out|timeout|connection (?:reset|refused|aborted)|remote end closed|temporary failure|network is unreachable|unexpected eof|broken pipe"""
+)
+
+/** One cancellable retry for a public catalogue read. A refusal, an empty
+ * result or a superseded query must not start another extractor process. */
+internal suspend fun <T : Any> soundCloudRequest(
+    timeoutMs: Long = 24_000L,
+    retryMs: Long = minOf(timeoutMs, 18_000L),
+    onRetry: suspend () -> Unit = {},
+    request: suspend () -> T
+): T {
+    suspend fun once(limit: Long): T = withTimeoutOrNull(limit) { request() }
+        ?: throw SocketTimeoutException("SoundCloud")
+    fun classify(error: Exception): Exception {
+        if (error is CancellationException || error is DiscoveryHttpError) return error
+        val text = error.message.orEmpty()
+        val code = cloudStatus.find(text)?.groupValues?.get(1)?.toInt()
+        if (code != null) return DiscoveryHttpError(code)
+        if (error !is IOException && cloudNetworkFailure.containsMatchIn(text)) {
+            return IOException("SoundCloud network error")
+        }
+        return error
+    }
+    try {
+        return once(minOf(timeoutMs, 24_000L))
+    } catch (failure: Exception) {
+        currentCoroutineContext().ensureActive()
+        val error = classify(failure)
+        val retry = when (error) {
+            is DiscoveryHttpError -> error.retrySeconds == null && error.code in listOf(408, 500, 502, 503, 504)
+            is SSLHandshakeException -> false
+            else -> error is IOException
+        }
+        if (!retry) throw error
+    }
+    onRetry()
+    delay(650L)
+    return try {
+        once(retryMs)
+    } catch (failure: Exception) {
+        currentCoroutineContext().ensureActive()
+        throw classify(failure)
+    }
+}
+
 /** Both phases share one extractor process each. Key responses by their request,
  * so a missing result can never shift the remaining artists by one position. */
 internal class SoundCloudRadio(
     private val now: Long,
     private val search: suspend (List<String>) -> Map<String, List<SiteTrack>>,
-    private val related: suspend (List<Long>) -> Map<Long, List<SiteTrack>>
+    private val related: suspend (List<Long>) -> Map<Long, List<SiteTrack>>,
+    private val onRetry: suspend () -> Unit = {}
 ) : RadioBatch {
     override suspend fun loadAll(seeds: List<TasteSong>): List<TasteRadio?> {
-        try {
-            val site = SearchSite.SOUNDCLOUD
-            val queries = seeds.filter { it.listing?.site != site && it.canQuery }.map { it.query }.distinct()
-            val pages = if (queries.isEmpty()) emptyMap() else search(queries)
-            val hits = seeds.map { seed ->
-                seed.listing?.takeIf { it.site == site }
-                    ?: pages[seed.query]?.let { matchListing(seed, site, it) }
+        val site = SearchSite.SOUNDCLOUD
+        val queries = seeds.filter { it.listing?.site != site && it.canQuery }.map { it.query }.distinct()
+        // Keep this pair's resolved IDs while retrying the related list.
+        // Concurrent pairs never share mutable state or repeat a completed lookup.
+        var matches: List<SiteTrack?>? = null
+        // A cold retry may still need both a search and the related list.
+        return soundCloudRequest(retryMs = 32_000L, onRetry = onRetry) {
+            val hits = matches ?: run {
+                val pages = if (queries.isEmpty()) emptyMap() else search(queries)
+                seeds.map { seed ->
+                    seed.listing?.takeIf { it.site == site }
+                        ?: pages[seed.query]?.let { matchListing(seed, site, it) }
+                }.also { matches = it }
             }
             val ids = hits.mapNotNull { it?.id }.distinct()
             val responses = if (ids.isEmpty()) emptyMap() else related(ids)
-            return seeds.mapIndexed { i, seed ->
+            seeds.mapIndexed { i, seed ->
                 val hit = hits[i] ?: return@mapIndexed null
                 val tracks = responses.getValue(hit.id).asSequence()
                     .filter { it.site == site && it.id != hit.id && !it.previewOnly }
@@ -129,15 +189,6 @@ internal class SoundCloudRadio(
                 val seconds = if (hit.previewOnly && hit.duration <= 31) seed.seconds else hit.duration
                 TasteRadio(seed.copy(id = hit.key, seconds = seconds, listing = hit), tracks, now)
             }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            if (error is DiscoveryHttpError) throw error
-            // yt-dlp returns text errors. Keep request parameters out of the cache and UI.
-            val status = Regex("""(?i)\bHTTP (?:Error )?(401|403|429|503)\b""")
-                .find(error.message.orEmpty())?.groupValues?.get(1)?.toInt()
-            if (status != null) throw DiscoveryHttpError(status)
-            throw IOException("SoundCloud metadata unavailable")
         }
     }
 }

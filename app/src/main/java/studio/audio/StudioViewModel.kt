@@ -134,6 +134,7 @@ class StudioViewModel(private val application: Application) {
     }
 
     private val appearanceStore = AppearanceStore(preferences)
+    internal val backdrop = BackdropStore(application)
     // Keep only the inactive Lavender variant here. The active one always
     // uses the original preferences, so upgrades retain the user's edits.
     private val lavenderPair by lazy {
@@ -535,6 +536,7 @@ class StudioViewModel(private val application: Application) {
     }
 
     internal fun resetAppearance() {
+        backdrop.useTheme()
         lavenderPair.edit().clear().apply()
         changeAppearance(Appearance.defaults())
     }

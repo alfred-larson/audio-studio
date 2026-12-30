@@ -956,9 +956,9 @@
     <string name="ui_smooth">"Плавное"</string>
     <string name="ui_snap">"Привязка"</string>
     <string name="ui_snap_to_beat">"Подстроить под ритм"</string>
-    <string name="ui_snow">"Снег"</string>
-    <string name="ui_snow_density">"Интенсивность снега"</string>
-    <string name="ui_snow_speed">"Скорость снега"</string>
+    <string name="ui_background_particles">"Частицы"</string>
+    <string name="ui_background_particles_density">"Плотность"</string>
+    <string name="ui_background_particles_speed">"Скорость"</string>
     <string name="ui_solid_background_without_snow_or_glass_the">"Однотонный фон без снега и стекла. Волна и спектр сохраняют частоту кадров."</string>
     <string name="ui_some_lines_are_missing_try_translating_again">"Часть строк не пришла. Повторите перевод."</string>
     <string name="ui_some_projects_are_unavailable">"Часть проектов недоступна"</string>

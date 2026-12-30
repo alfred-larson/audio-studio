@@ -123,7 +123,7 @@ class SiteDiscoveryTest {
         check(result.state.radios.all { it.seed.listing?.site == sc })
     }
 
-    @Test fun aSlowPairCannotDiscardMatchesFromTheOtherPair() = runBlocking {
+    @Test fun onlyTheSlowPairRepeatsOnce() = runBlocking {
         val seeds = (1L..4L).map { TasteSeed(track(id = it, artist = "Band $it", title = "Record $it").recommendation()) }
         var calls = 0
         val radio = SoundCloudRadio(now, { error("Existing IDs do not require a query") }, { ids ->
@@ -132,8 +132,37 @@ class SiteDiscoveryTest {
             ids.associateWith { listOf(track(id = it + 20, artist = "New $it", title = "New song $it")) }
         })
         val result = discover(seeds, TasteState(), now, site = sc, fetch = radio)
-        check(calls == 2 && result.errors == 2 && result.added == 2 && result.picks.size == 2)
+        check(calls == 3 && result.errors == 0 && result.added == 4 && result.picks.size == 4)
         check(result.state.misses.isEmpty())
+    }
+
+    @Test fun aRetryReusesResolvedIdsAndNeverReplaysTheSearch() = runBlocking {
+        val seed = TasteSong("Arc One", "Night Garden", 125)
+        var searches = 0
+        var related = 0
+        val provider = SoundCloudRadio(now, { terms ->
+            searches++
+            mapOf(terms.single() to listOf(track()))
+        }, { ids ->
+            if (++related == 1) throw IOException("HTTP Error 502")
+            mapOf(ids.single() to listOf(track(id = 9, artist = "Second", title = "Planet")))
+        })
+        check(provider.load(seed)?.tracks?.single()?.id == track(id = 9).key)
+        check(searches == 1 && related == 2)
+    }
+
+    @Test fun aRefusalOrEmptyListNeverTriggersMoreRequests() = runBlocking {
+        for (status in listOf(400, 401, 403, 404, 429)) {
+            var calls = 0
+            val error = runCatching { soundCloudRequest<Unit> {
+                ++calls
+                throw IOException("HTTP Error $status: hidden")
+            } }.exceptionOrNull()
+            check(calls == 1 && error is DiscoveryHttpError && error.code == status)
+        }
+        var calls = 0
+        val rows = soundCloudRequest { calls++; emptyList<String>() }
+        check(calls == 1 && rows.isEmpty())
     }
 
     @Test fun cloudBackoffDoesNotBlockAnotherProviderAndCancellationIsNotAMiss() = runBlocking {

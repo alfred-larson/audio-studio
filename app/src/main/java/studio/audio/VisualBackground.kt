@@ -1,7 +1,6 @@
 package studio.audio
 
 import android.content.Context
-import android.content.res.AssetManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.SurfaceTexture
@@ -109,7 +108,12 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
         }
         return
     }
-    val appearance = LocalAppearance.current
+    val selected = vm.backdrop.selected
+    val theme = LocalAppearance.current
+    val appearance = remember(theme, selected) {
+        if (selected == null) theme
+        else theme.copy(visuals = theme.visuals.copy(enabled = false, hdr = false))
+    }
     // Reduce background pixel cost under heat without lowering the window refresh rate.
     val scaleLimit = when {
         thermal >= PowerManager.THERMAL_STATUS_MODERATE -> 60
@@ -122,19 +126,26 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
     val visible = lifecycle.value.isAtLeast(Lifecycle.State.STARTED)
     var lensFailed by remember { mutableStateOf(false) }
     var hdrFailed by remember(v.hdr, v.enabled) { mutableStateOf(false) }
-    var failed by remember(v.enabled, v.style, v.hdr) { mutableStateOf(false) }
-    val animated = visible && ((v.enabled && v.brightness > 0) || appearance.panelEffects) && !failed
+    var failed by remember(v.enabled, v.style, v.hdr, selected) { mutableStateOf(false) }
+    val animated = visible && (selected != null || (v.enabled && v.brightness > 0) || appearance.panelEffects) && !failed
     val display = LocalView.current.display
     val hdr = if (animated && v.enabled && v.hdr && !hdrFailed) display.hdrTransfers() else emptyList()
     // The view can outlive a style change. A deferred failure must update the
     // current style's state, even if the EGL surface was created much earlier.
-    val onFailure by rememberUpdatedState<() -> Unit>({ if (hdr.isNotEmpty()) hdrFailed = true else failed = true })
+    val onFailure by rememberUpdatedState<() -> Unit>({
+        when {
+            selected != null -> vm.backdrop.failed(selected)
+            hdr.isNotEmpty() -> hdrFailed = true
+            else -> failed = true
+        }
+    })
     // Keep HDR on its 10-bit surface. With glass on modern SDR screens, the
     // scene is sampled inside the same display list as the Compose overlay.
     val frameGlass = Build.VERSION.SDK_INT >= 33 && appearance.panelEffects && hdr.isEmpty() && !lensFailed
     val palette = appearance.palette
     val tint = when {
         !animated -> 1f
+        selected != null -> 1f - v.brightness.coerceIn(10, 100) * .01f
         !v.enabled -> 0f
         else -> 1f - v.brightness * (if (appearance.dark) .01f else .008f)
     }
@@ -147,11 +158,11 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
                     onStopOrDispose { VisualCapture.stop() }
                 }
             }
-            key(hdr, frameGlass) {
+            key(hdr, frameGlass, selected) {
                 AndroidView(
                     modifier = Modifier.matchParentSize(),
                     factory = { context ->
-                        BackgroundSurface(context).also {
+                        BackgroundSurface(context, selected, vm.backdrop).also {
                             it.initialize(appearance, hdr, vm.visualStats, panes, frameGlass) {
                                 if (frameGlass) lensFailed = true else onFailure()
                             }
@@ -167,22 +178,33 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
             }
         }
         Box(Modifier.matchParentSize().background(brush))
-        WinterSnow(
-            enabled = visible && appearance.snow,
+        BackgroundParticles(
+            enabled = visible && appearance.particles,
+            style = appearance.particleStyle,
             dark = appearance.dark,
-            densityPercent = appearance.snowDensity,
-            speedPercent = appearance.snowSpeed,
+            densityPercent = appearance.particleDensity,
+            speedPercent = appearance.particleSpeed,
             fps = v.fps,
-            scene = if (animated && appearance.panelEffects) panes else null,
+            scene = if (animated && appearance.sceneParticles) panes else null,
             modifier = Modifier.matchParentSize()
         )
     }
 }
 
+// Keep the existing refracted snow. Sharp glints and pixel art would disappear
+// in an 8 dp blur, so composite them between the optical pass and the controls.
+// Without a lens, the active renderer can draw the entire scene in one pass.
+private val Appearance.sceneParticles get() =
+    particles && (if (panelEffects) particleStyle == ParticleStyle.SNOW else visuals.enabled)
+
 // Keep the window buffers at the View's size. Only an internal render target
 // changes resolution under load. Text and controls never enter this pass.
 @androidx.annotation.OptIn(UnstableApi::class)
-private class BackgroundSurface(context: Context) : FrameLayout(context), SurfaceHolder.Callback,
+private class BackgroundSurface(
+    context: Context,
+    private val media: BackdropMedia?,
+    private val store: BackdropStore
+) : FrameLayout(context), SurfaceHolder.Callback,
     TextureView.SurfaceTextureListener {
     private var screen: SurfaceView? = null
     private var texture: TextureView? = null
@@ -261,7 +283,7 @@ private class BackgroundSurface(context: Context) : FrameLayout(context), Surfac
         if (needsLens && Build.VERSION.SDK_INT >= 33 && !disposed) {
             needsLens = false
             try {
-                lens?.apply(this, panes.publish(), appearance)
+                lens?.apply(this, panes.publish(), appearance, panes.pose)
             } catch (error: Exception) {
                 rejectLens(error)
             }
@@ -272,7 +294,7 @@ private class BackgroundSurface(context: Context) : FrameLayout(context), Surfac
     fun configure(next: Appearance, maxScale: Int) {
         if (appearance === next && scaleLimit == maxScale) return
         val fpsChanged = appearance.visuals.fps != next.visuals.fps ||
-            appearance.visuals.enabled != next.visuals.enabled || appearance.snow != next.snow
+            appearance.visuals.enabled != next.visuals.enabled || appearance.particles != next.particles
         val resolutionChanged = appearance.visuals.nativeResolution != next.visuals.nativeResolution || scaleLimit != maxScale
         appearance = next
         scaleLimit = maxScale
@@ -291,7 +313,7 @@ private class BackgroundSurface(context: Context) : FrameLayout(context), Surfac
         val surface = suppliedSurface ?: screen?.holder?.surface ?: return
         if (Build.VERSION.SDK_INT >= 30 && surface.isValid) {
             runCatching {
-                val rate = if ((appearance.visuals.enabled || appearance.snow) && appearance.visuals.fps == 120) 120f else 0f
+                val rate = if ((appearance.visuals.enabled || appearance.particles) && appearance.visuals.fps == 120) 120f else 0f
                 surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
             }
         }
@@ -374,7 +396,13 @@ private class BackgroundSurface(context: Context) : FrameLayout(context), Surfac
 
     private fun attachScene(surface: Surface, width: Int, height: Int) {
         if (width <= 0 || height <= 0 || disposed) return
-        val worker = renderer ?: BackgroundRenderer(context.assets, surface, hdr, appearance, panes, texture == null,
+        val worker = renderer ?: BackgroundRenderer(context.applicationContext, surface, hdr, appearance, panes, texture == null,
+            media = media,
+            onMedia = { source, success -> post {
+                if (renderer === source && media != null) {
+                    if (success) store.shown(media) else store.failed(media)
+                }
+            } },
             onReport = { source, fps, w, h, transfer ->
                 post { if (renderer === source) report(fps, w, h, transfer) }
             },
@@ -408,15 +436,20 @@ private class BackgroundSurface(context: Context) : FrameLayout(context), Surfac
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private class BackgroundRenderer(
-    private val assets: AssetManager,
+    private val app: Context,
     private val surface: Surface,
     private val hdr: List<Int>,
     @Volatile var appearance: Appearance,
     private val panes: GlassPanes,
     private val bakeGlass: Boolean,
+    private val media: BackdropMedia?,
+    private val onMedia: (BackgroundRenderer, Boolean) -> Unit,
     private val onReport: (BackgroundRenderer, Int, Int, Int, Int) -> Unit,
     private val onFailure: (BackgroundRenderer) -> Unit
 ) : Choreographer.FrameCallback {
+    private val assets = app.assets
+    private var backdrop: BackdropTexture? = null
+    private var firstMediaFrame = true
     private val thread = HandlerThread("Studio-visuals").apply { start() }
     private val handler = Handler(thread.looper)
     private var display = EGL14.EGL_NO_DISPLAY
@@ -451,9 +484,9 @@ private class BackgroundRenderer(
     private val fluids = mutableMapOf<VisualVersion, FluidMetal>()
     private var fluidUnavailable = false
     private var lens: GlProgram? = null
-    private var snow: GlProgram? = null
-    private val flakes = FloatArray(95 * 4)
-    private val lensUniforms = IntArray(6)
+    private var particles: GlProgram? = null
+    private val sprites = FloatArray(95 * 4)
+    private val lensUniforms = IntArray(8)
     private var nodes = 0
     private var texture = 0
     private var framebuffer = 0
@@ -466,8 +499,10 @@ private class BackgroundRenderer(
     @Volatile private var stopped = false
 
     private var renderedBounds: FloatArray? = null
+    private var renderedPose: PanelPose? = null
     private val renderLayout = Runnable {
-        if (!stopped && window != EGL14.EGL_NO_SURFACE && renderedBounds !== panes.bounds) {
+        if (!stopped && appearance.panelEffects && window != EGL14.EGL_NO_SURFACE &&
+            (renderedBounds !== panes.bounds || renderedPose !== panes.pose)) {
             if (scheduled) Choreographer.getInstance().removeFrameCallback(this)
             next = 0L
             doFrame(System.nanoTime())
@@ -542,6 +577,10 @@ private class BackgroundRenderer(
                     }
                     check(window != EGL14.EGL_NO_SURFACE) { "No EGL window for transfers $hdr" }
                     GlUtil.focusEglSurface(display, context, window, w, h)
+                    if (media != null) {
+                        backdrop = BackdropTexture(app, media, handler, { scheduleFrame() }, { onMedia(this, false) })
+                        backdrop?.start()
+                    }
                     if (hdr.isNotEmpty()) {
                         val bits = IntArray(1)
                         glGetIntegerv(GL_RED_BITS, bits, 0)
@@ -571,7 +610,7 @@ private class BackgroundRenderer(
         if (stopped) return
         val a = appearance
         val options = a.visuals
-        val animated = options.enabled || a.snow
+        val animated = options.enabled || a.sceneParticles
         try {
             if (!animated || now + 400_000L >= next) {
                 val interval = 1_000_000_000L / options.fps
@@ -629,7 +668,8 @@ private class BackgroundRenderer(
                 glDisable(GL_SCISSOR_TEST)
                 glViewport(0, 0, width, height)
                 glClear(GL_COLOR_BUFFER_BIT)
-                drawTransition(a, dt)
+                val drewMedia = backdrop?.draw(width, height, a.palette.start) == true
+                if (!drewMedia) drawTransition(a, dt)
                 if (incoming == null && fluids.isNotEmpty() && (!options.enabled || !options.simulated || fluids.size > 1)) {
                     fluids.entries.removeAll { (version, fluid) ->
                         val unused = !options.enabled || !options.simulated || version != options.version
@@ -637,7 +677,7 @@ private class BackgroundRenderer(
                         unused
                     }
                 }
-                if (a.panelEffects && a.snow) panes.snow?.let { drawSnow(it, a, dt) }
+                if (a.sceneParticles) panes.particles?.let { drawParticles(it, a, dt) }
                 if (glass) drawGlass(a, bounds)
                 else if (scaled) {
                     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0)
@@ -647,6 +687,10 @@ private class BackgroundRenderer(
                 }
                 if (stopped) return
                 check(EGL14.eglSwapBuffers(display, window)) { "EGL swap: ${EGL14.eglGetError()}" }
+                if (firstMediaFrame && drewMedia) {
+                    firstMediaFrame = false
+                    onMedia(this, true)
+                }
                 if (verifySize > 0) {
                     verifySize--
                     if (verifyWindowSize() && !animated) scheduleFrame()
@@ -742,27 +786,31 @@ private class BackgroundRenderer(
         }
     }
 
-    private fun drawSnow(physics: SnowPhysics, a: Appearance, dt: Float) {
-        val count = physics.count(a.snowDensity)
-        physics.advance(dt * a.snowSpeed * .01f, widthDp, widthDp * height / width, count)
+    private fun drawParticles(physics: ParticlePhysics, a: Appearance, dt: Float) {
+        val count = physics.count(a.particleDensity)
+        physics.advance(dt * a.particleSpeed * .01f, widthDp, widthDp * height / width, count)
         for (i in 0 until count) {
             val p = physics.particles[i]
-            flakes[i * 4] = p.x
-            flakes[i * 4 + 1] = p.y
-            flakes[i * 4 + 2] = p.radius / widthDp * (if (p.crystal) -1f else 1f)
-            flakes[i * 4 + 3] = p.alpha
+            sprites[i * 4] = p.x
+            sprites[i * 4 + 1] = p.y
+            sprites[i * 4 + 2] = p.radius / widthDp * (if (p.crystal && physics.style == ParticleStyle.SNOW) -1f else 1f)
+            sprites[i * 4 + 3] = p.alpha
         }
         val dark = a.dark
-        val program = snow ?: GlProgram(source("snow.vert"), source("snow.frag")).also { snow = it }
+        val program = particles ?: GlProgram(source("particles.vert"), source("particles.frag")).also { particles = it }
         program.use()
-        glUniform4fv(program.getUniformLocation("uFlakes[0]"), count, flakes, 0)
+        glUniform4fv(program.getUniformLocation("uSprites[0]"), count, sprites, 0)
+        glUniform1i(program.getUniformLocation("uStyle"), physics.style.code)
         glUniform1f(program.getUniformLocation("uWidth"), width.toFloat())
         val color = program.getUniformLocation("uColor")
-        // The scene is already encoded; use SDR white (203 nits) for HDR snow.
+        // The scene is already encoded; use SDR white (203 nits) for HDR particles.
         when (transfer) {
             C.COLOR_TRANSFER_ST2084 -> if (dark) glUniform3f(color, .581f, .581f, .581f) else glUniform3f(color, .362f, .382f, .437f)
             C.COLOR_TRANSFER_HLG -> if (dark) glUniform3f(color, .75f, .75f, .75f) else glUniform3f(color, .348f, .382f, .489f)
-            else -> if (dark) glUniform3f(color, 1f, 1f, 1f) else glUniform3f(color, 80/255f, 102/255f, 137/255f)
+            else -> {
+                val rgb = physics.style.rgb(dark)
+                glUniform3f(color, (rgb shr 16) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
+            }
         }
         glEnable(GL_BLEND)
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE)
@@ -780,6 +828,8 @@ private class BackgroundRenderer(
             lensUniforms[3] = it.getUniformLocation("uPanels[0]")
             lensUniforms[4] = it.getUniformLocation("uClip[0]")
             lensUniforms[5] = it.getUniformLocation("uBlur")
+            lensUniforms[6] = it.getUniformLocation("uLean")
+            lensUniforms[7] = it.getUniformLocation("uUnrotate")
             lens = it
         }
         program.use()
@@ -791,6 +841,10 @@ private class BackgroundRenderer(
         else glUniform4f(lensUniforms[2], 0f, 0f, 0f, 0f)
         glUniform4fv(lensUniforms[3], count, bounds, 2)
         glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
+        val pose = panes.pose
+        renderedPose = pose
+        glUniform4f(lensUniforms[6], pose.shiftX, pose.shiftY, pose.px, pose.py)
+        glUniform3f(lensUniforms[7], pose.inverseX, pose.inverseXY, pose.inverseY)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture)
         val blurPixels = a.blurDp * minOf(width / bounds[0], height / bounds[1])
@@ -851,11 +905,12 @@ private class BackgroundRenderer(
         handler.post {
             try {
                 Choreographer.getInstance().removeFrameCallback(this)
+                backdrop?.close()
                 programs.evictAll()
                 if (nodes != 0) glDeleteTextures(1, intArrayOf(nodes), 0)
                 if (texture != 0) releaseScene()
                 runCatching { lens?.delete() }
-                runCatching { snow?.delete() }
+                runCatching { particles?.delete() }
                 for (fluid in fluids.values) fluid.close()
                 if (display != EGL14.EGL_NO_DISPLAY) {
                     // This display is shared with Android's UI renderer.

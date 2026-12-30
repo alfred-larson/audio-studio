@@ -6,7 +6,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -176,7 +179,15 @@ internal class GlassPanes {
     @Volatile var bounds = FloatArray(0)
         private set
     var onBoundsChanged: (() -> Unit)? = null
-    @Volatile var snow: SnowPhysics? = null
+    @Volatile var particles: ParticlePhysics? = null
+    var pose by mutableStateOf(PanelPose.Flat)
+        private set
+
+    fun move(next: PanelPose) {
+        if (pose === next) return
+        pose = next
+        onBoundsChanged?.invoke()
+    }
 
     fun update(key: Any, rect: Rect?, width: Float = 0f, height: Float = 0f, top: Float = 0f, bottom: Float = height) {
         if (rect == null || top >= bottom || rect.width <= 0f || rect.height <= 0f) {
@@ -236,8 +247,14 @@ private class GlassNode(var scene: GlassPanes, var density: Float) :
         val root = coordinates.findRootCoordinates().size
         val rect = Rect(coordinates.positionInRoot() / density, coordinates.size.toSize() / density)
         val visible = coordinates.boundsInRoot()
-        scene.update(this, rect, root.width / density, root.height / density,
-            visible.top / density, visible.bottom / density)
+        val top = visible.top / density
+        val bottom = visible.bottom / density
+        // Only a viewport boundary should cut the projected glass. A panel
+        // that is fully inside its parent can extend past its layout rect.
+        if (top >= bottom) scene.update(this, null) else
+            scene.update(this, rect, root.width / density, root.height / density,
+                if (top > rect.top + .01f) top else top - 12f,
+                if (bottom < rect.bottom - .01f) bottom else bottom + 12f)
     }
 }
 
@@ -246,14 +263,16 @@ internal val LocalGlassPanes = staticCompositionLocalOf { GlassPanes() }
 @Composable
 internal fun Modifier.studioGlass(bar: Boolean = false): Modifier {
     val a = LocalAppearance.current
-    if (!a.panelEffects) return this
-    val bounds = GlassElement(LocalGlassPanes.current, LocalDensity.current.density)
-    if (!a.liquidGlass) return then(bounds)
+    val scene = LocalGlassPanes.current
+    val motion = if (!bar && a.tiltActive) panelMotion(scene) else this
+    if (!a.panelEffects) return motion
+    val bounds = GlassElement(scene, LocalDensity.current.density)
+    if (!a.liquidGlass) return motion.then(bounds)
     val sheen = remember(a.glassHighlights) {
         val strength = a.glassHighlights / 100f
         Brush.linearGradient(listOf(Color.White.copy(.22f * strength), Color.Transparent, Color.White.copy(.06f * strength)))
     }
-    val panel = background(sheen, if (bar) RectangleShape else MaterialTheme.shapes.large)
+    val panel = motion.background(sheen, if (bar) RectangleShape else MaterialTheme.shapes.large)
     return panel.then(bounds)
 }
 

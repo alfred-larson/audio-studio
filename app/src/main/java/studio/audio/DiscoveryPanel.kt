@@ -197,6 +197,7 @@ internal fun ColumnScope.DiscoveryPanel(
                 }
                 if (feed.generating || feed.message != null || feed.needsMusic) item("notice/$site") {
                     val message = when {
+                        feed.generating && feed.retrying -> soundCloudRetryLabel
                         feed.generating -> appText(R.string.ui_finding_similar_music)
                         feed.needsMusic -> appText(R.string.ui_add_a_few_tracks_with_a_title)
                         else -> feed.message
