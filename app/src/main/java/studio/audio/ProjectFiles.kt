@@ -185,7 +185,8 @@ internal class ProjectFiles(
         replace: StudioProject? = null, now: Long = System.currentTimeMillis(),
         preview: IntArray = IntArray(0)
     ): StudioProject {
-        require(frames > 0 && edit.start in 0 until frames && edit.end in (edit.start + 1)..frames)
+        require(frames > 0)
+        TrimSelection(frames, edit.start, edit.end, edit.removeInside)
         require(SoundPreset.validParams(edit.params))
         val label = projectTitle(title)
         require(label.isNotBlank())

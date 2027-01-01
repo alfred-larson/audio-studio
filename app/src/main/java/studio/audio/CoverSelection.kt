@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -70,7 +71,8 @@ internal fun CoverSelection(
             if (enabled && image != null) {
                 Image(image.asImageBitmap(), appText(R.string.ui_export_artwork), preview, contentScale = ContentScale.Fit)
             } else {
-                Surface(preview, color = MaterialTheme.colorScheme.surfaceVariant, shape = shape) {
+                Surface(preview.insetGlass(), color = if (LocalAppearance.current.liquidGlass) Color.Transparent
+                    else MaterialTheme.colorScheme.surfaceVariant, shape = shape) {
                     Box(contentAlignment = Alignment.Center) {
                         StudioIcon(Glyph.Album, null, Modifier.size(28.dp))
                     }
@@ -94,7 +96,7 @@ internal fun CoverSelection(
                 ) { Text(appText(R.string.ui_restore_original)) }
             }
         }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loading) StudioProgress(Modifier.fillMaxWidth())
         if (selected != null || vm.sourceArtwork.bitmap != null) {
             ToggleRow(appText(R.string.ui_save_artwork), enabled, Glyph.Album, onEnable)
         }

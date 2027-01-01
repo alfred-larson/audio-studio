@@ -202,11 +202,10 @@ class StudioViewModel(private val application: Application) {
     var params by mutableStateOf(defaultParams())
         private set
 
-    var start by mutableLongStateOf(0L)
+    internal var selection by mutableStateOf(TrimSelection(0L))
         private set
-
-    var end by mutableLongStateOf(0L)
-        private set
+    val start get() = selection.start
+    val end get() = selection.end
 
     var cursor by mutableLongStateOf(0L)
         private set
@@ -261,8 +260,10 @@ class StudioViewModel(private val application: Application) {
         private set
     internal val project get() = projects.lookup(activeProject)
 
-    private fun editPoint() =
-        EditPoint(params, start, end.takeUnless { it == source?.frames || source == null }, bypass, keepTail)
+    private fun editPoint() = with(selection) {
+        EditPoint(params, a, b.takeUnless { it == frames && (!inside || a != b) },
+            bypass, keepTail, inside)
+    }
 
     private fun recordEdit(group: Int? = null) {
         if (status == appText(R.string.ui_effects_reset)) status = appText(R.string.ui_audio_ready_to_edit)
@@ -282,12 +283,9 @@ class StudioViewModel(private val application: Application) {
         if (!busy && !streaming) status = appText(R.string.ui_audio_ready_to_edit)
         keepTail = point.keepTail
         bypass = point.bypass
-        val current = if (playing) player.position else cursor
-        val (left, right) = point.bounds(source?.frames ?: 0L)
-        start = left
-        end = right
-        if (current !in left until right) seek(left)
-        syncAudio()
+        val total = source?.frames ?: 0L
+        val (left, right) = point.bounds(total)
+        placeSelection(TrimSelection(total, left, right, point.removeInside && total > 0L))
     }
 
     internal fun undo() = restoreEdit(history.undo(editPoint()))
@@ -334,9 +332,9 @@ class StudioViewModel(private val application: Application) {
             savedEffects.message(appText(R.string.ui_add_a_marker_inside_the_selection))
             return null
         }
-        val point = cuePosition(display.coerceAtMost(end - 1), start, end, reversed)
+        val point = selection.source(display.coerceAtMost(end - 1), reversed)
         val snapped = beats.grid?.takeIf { beats.magnetic }?.nearest(point, frames)
-            ?.takeIf { it in start until end } ?: point
+            ?.takeIf(selection::keeps) ?: point
         val updated = cues.add(snapped, frames)
         if (updated === cues) {
             savedEffects.message(if (cues.at(snapped) == null) appText(R.string.ui_up_to_markers, CueList.LIMIT) else appText(R.string.ui_theres_already_a_marker_here))
@@ -347,8 +345,8 @@ class StudioViewModel(private val application: Application) {
     }
 
     internal fun toCue(frame: Long) {
-        if (frame !in start until end || busy) return
-        seek(cuePosition(frame, start, end, reversed))
+        if (!selection.keeps(frame) || busy) return
+        seek(selection.playback(frame, reversed))
     }
 
     internal var beats by mutableStateOf(BeatEditor(viewModelScope, ::scheduleSessionSave))
@@ -356,7 +354,7 @@ class StudioViewModel(private val application: Application) {
 
     internal fun trim(from: Long, to: Long) {
         val audio = source ?: return
-        val (left, right) = beats.trim(from, to, start, end, audio.frames)
+        val (left, right) = beats.trim(from, to, selection.a, selection.b, audio.frames, selection.inside)
         crop(left, right, gesture = true)
     }
 
@@ -420,7 +418,6 @@ class StudioViewModel(private val application: Application) {
         private set
     var youtubeStatus by mutableStateOf("")
         private set
-    internal var previewPlaying by mutableStateOf(false)
 
     var restoring by mutableStateOf(false)
         private set
@@ -505,12 +502,16 @@ class StudioViewModel(private val application: Application) {
             end = end,
             loop = forPlayback && repeatMode == RepeatMode.TRACK && !sleepTimer.untilEnd,
             keepTail = keepTail,
-            growing = forPlayback && streaming && end == source?.frames
+            growing = forPlayback && streaming && with(selection) {
+                if (inside) a == b || b < frames else b == frames
+            },
+            cutAt = selection.cutAt,
+            cutFrames = selection.cutFrames
         )
     }
 
-    private fun syncAudio() {
-        if (playing && audioUpdateJob?.isActive != true) {
+    private fun syncAudio(selectionSent: Boolean = false) {
+        if (playing && !selectionSent && audioUpdateJob?.isActive != true) {
             audioUpdateJob = viewModelScope.launch {
                 delay(8)
                 if (playing) player.update(currentConfig(forPlayback = true))
@@ -610,8 +611,7 @@ class StudioViewModel(private val application: Application) {
         sourceArtwork = entryArt()
         artwork = if (linked) TrackArtwork(title = entry?.title, artist = entry?.subtitle) else sourceArtwork
         source = audio
-        start = 0L
-        end = audio.frames
+        selection = TrimSelection(audio.frames)
         cursor = 0L
         currentTrackUri = trackUri
         activeProject = null
@@ -636,8 +636,7 @@ class StudioViewModel(private val application: Application) {
         pendingTrack = entry
         if (playAfterLoad) bufferForPlayback()
         val previous = source
-        val oldStart = start
-        val oldEnd = end
+        val oldSelection = selection
         val oldCursor = cursor
         val oldUri = currentTrackUri
         val oldProject = activeProject
@@ -670,8 +669,7 @@ class StudioViewModel(private val application: Application) {
                 pause()
                 val partial = source
                 source = previous
-                start = oldStart
-                end = oldEnd
+                selection = oldSelection
                 cursor = oldCursor
                 params = oldParams
                 options = oldOptions
@@ -742,7 +740,7 @@ class StudioViewModel(private val application: Application) {
             } else {
                 // A manual right trim stays pinned as data arrives. Only a
                 // selection that reaches the buffer edge follows new frames.
-                if (end == source?.frames) end = audio.frames
+                selection = selection.extend(audio.frames)
                 source = audio
                 if (playing) player.update(currentConfig(forPlayback = true))
                 playbackService?.scheduleUpdate()
@@ -923,27 +921,46 @@ class StudioViewModel(private val application: Application) {
         seek(playerPosition() + seconds.toLong() * SAMPLE_RATE)
     }
 
+    internal fun seekDisplay(frame: Long) = seek(selection.time(frame))
+
     fun crop(from: Long, to: Long, gesture: Boolean = false) {
-        val total = source?.frames ?: return
-        val minimum = minOf(total, MIN_CUT_FRAMES)
-
-        val left = from.coerceIn(0L, total - minimum)
-        val right = to.coerceIn(left + minimum, total)
-        if (start == left && end == right) return
+        if (source == null) return
+        val next = selection.changed(from, to)
+        if (selection == next) return
         recordEdit(if (gesture) -1 else null)
-        start = left
-        end = right
+        placeSelection(next)
+    }
 
-        val current = if (playing) player.position else cursor
+    internal fun removeInside(enabled: Boolean) {
+        if (source == null || selection.inside == enabled) return
+        recordEdit()
+        placeSelection(selection.toggle())
+    }
 
-        syncAudio()
-
-        if (current < start || current >= end) seek(start)
+    private fun placeSelection(next: TrimSelection) {
+        val before = selection
+        val moved = before.frames > 0 && next.frames > 0 && (before.start != next.start ||
+            before.end != next.end || before.cutAt != next.cutAt || before.cutFrames != next.cutFrames)
+        if (moved) {
+            val current = playerPosition()
+            val physical = before.source(current, reversed)
+            selection = next
+            cursor = when {
+                next.keeps(physical) -> next.playback(physical, reversed)
+                next.inside -> (if (reversed) end - next.a else next.a).takeIf { it in start until end } ?: start
+                else -> start
+            }
+            if (playing) player.reselect(currentConfig(forPlayback = true), cursor)
+        } else selection = next
+        syncAudio(selectionSent = moved)
     }
 
     fun resetCrop() {
         val audio = source ?: return
-        crop(0L, audio.frames)
+        val full = TrimSelection(audio.frames)
+        if (selection == full) return
+        recordEdit()
+        placeSelection(full)
     }
 
     fun cycleRepeat() {
@@ -1649,8 +1666,9 @@ class StudioViewModel(private val application: Application) {
             name = audio.name,
             original = audio.original.name,
             pcm = audio.pcm.name,
-            start = start,
-            end = end,
+            start = selection.a,
+            end = selection.b,
+            removeInside = selection.inside,
             cursor = playerPosition(),
             params = params.copyOf(),
             repeat = repeatMode,
@@ -1719,8 +1737,7 @@ class StudioViewModel(private val application: Application) {
     private fun installEdits(audio: AudioSource, saved: SavedSession) {
         source = audio
         activeProject = saved.projectId
-        start = saved.start
-        end = saved.end
+        selection = TrimSelection(audio.frames, saved.start, saved.end, saved.removeInside)
         cursor = saved.cursor
         saved.track?.let { currentTrackUri = it.ifBlank { null } }
         cues = saved.notes.cues

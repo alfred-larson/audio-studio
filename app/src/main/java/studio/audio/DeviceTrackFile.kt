@@ -127,7 +127,7 @@ internal class DeviceTrackFiles(private val context: Context) {
         val row = checkNotNull(file.media)
         check(row == checked.media)
         if (Build.VERSION.SDK_INT >= 30) return MediaStore.createDeleteRequest(resolver, listOf(row)).intentSender
-        check(Build.VERSION.SDK_INT == 29)
+        if (Build.VERSION.SDK_INT < 29) error("A writable document is required")
         try {
             check(resolver.delete(row, null, null) == 1)
             return null

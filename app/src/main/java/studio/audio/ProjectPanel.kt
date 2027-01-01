@@ -39,7 +39,8 @@ private fun ProjectWave(item: StudioProject, modifier: Modifier) {
         val stroke = (step * .56f).coerceIn(1f, 4.dp.toPx())
         for ((i, volume) in bars.withIndex()) {
             val position = (i + .5f) / bars.size
-            val color = colors.onPrimaryContainer.copy(alpha = if (position in left..right) .86f else .24f)
+            val audible = (position >= left && position < right) != item.session.removeInside
+            val color = colors.onPrimaryContainer.copy(alpha = if (audible) .86f else .24f)
             val h = maxOf(1f, volume * .0049f * size.height)
             val x = (i + .5f) * step
             drawLine(color, Offset(x, center.y - h), Offset(x, center.y + h), stroke, StrokeCap.Round)
@@ -71,7 +72,7 @@ internal fun HomeProjects(vm: StudioViewModel) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items.take(8), key = { it.id }) { item ->
                 Column(Modifier.width(width).clip(MaterialTheme.shapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(.7f))
+                    .studioFill(MaterialTheme.colorScheme.surfaceVariant.copy(.7f))
                     .clickable(enabled = !vm.busy && !shelf.busy, onClickLabel = appText(R.string.ui_open_project)) {
                         shelf.choose(item)
                     }.padding(10.dp)) {
@@ -103,7 +104,7 @@ internal fun Projects(vm: StudioViewModel, open: (StudioProject) -> Unit) {
         open(chosen)
     }
     if (vm.projectChanged()) {
-        AlertDialog(
+        StudioDialog(
             onDismissRequest = { shelf.choose(null) },
             title = { Text(appText(R.string.ui_unsaved_changes)) },
             text = { Text(appText(R.string.ui_open_youll_lose_your_changes_to, chosen.title, vm.project?.title)) },
@@ -133,13 +134,13 @@ private fun SaveProject(vm: StudioViewModel, close: () -> Unit) {
     val label = projectTitle(name)
     val duplicate = shelf.index.projects.any { it.id != item?.id && it.title.equals(label, true) }
     val enabled = !vm.busy && !vm.streaming && shelf.ready && !shelf.busy && label.isNotBlank() && !duplicate
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(if (item == null) appText(R.string.ui_new_project) else appText(R.string.ui_save_project)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                StudioTextField(
                     value = name, onValueChange = { name = it.take(72) }, enabled = !shelf.busy,
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text(appText(R.string.ui_project_name)) }, isError = duplicate, shape = MaterialTheme.shapes.medium
@@ -154,7 +155,7 @@ private fun SaveProject(vm: StudioViewModel, close: () -> Unit) {
                     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
                         .toggleable(add, !shelf.busy, Role.Checkbox) { add = it }.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(add, onCheckedChange = null)
+                        StudioChoiceMark(add)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(appText(R.string.ui_project_panel_add_to_my_music))
@@ -163,7 +164,7 @@ private fun SaveProject(vm: StudioViewModel, close: () -> Unit) {
                         }
                     }
                 }
-                if (shelf.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (shelf.busy) StudioProgress(Modifier.fillMaxWidth())
                 shelf.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (item != null) TextButton(onClick = { copy = true }, enabled = !shelf.busy) { Text(appText(R.string.ui_make_a_copy)) }
                 TextButton(onClick = { shelf.show(ProjectPage.LIST) }, enabled = !shelf.busy) { Text(appText(R.string.ui_my_projects)) }
@@ -218,8 +219,7 @@ private fun ProjectList(vm: StudioViewModel, close: () -> Unit) {
             term in searchKey(it.title + " " + it.session.name)
         }
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).navigationBarsPadding().imePadding().padding(horizontal = 18.dp),
             contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             item("title") {
@@ -239,14 +239,14 @@ private fun ProjectList(vm: StudioViewModel, close: () -> Unit) {
                     Text(appText(R.string.ui_save_current_project))
                 }
                 if (shelf.progress >= 0) {
-                    LinearProgressIndicator(progress = { shelf.progress.coerceAtLeast(0) * .01f },
+                    StudioProgress(progress = { shelf.progress.coerceAtLeast(0) * .01f },
                         modifier = Modifier.fillMaxWidth())
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val label = if (shelf.progress >= 99) appText(R.string.ui_checking_project) else appText(R.string.ui_project_archive, shelf.progress)
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         if (shelf.progress < 99) TextButton(onClick = shelf::cancelTransfer) { Text(appText(R.string.ui_cancel)) }
                     }
-                } else if (shelf.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else if (shelf.busy) StudioProgress(Modifier.fillMaxWidth())
                 shelf.notice?.let { Text(it, color = colors.primary, style = MaterialTheme.typography.bodyMedium) }
                 shelf.error?.let { Text(it, color = colors.error) }
                 if (index.broken > 0 || !shelf.ready) {
@@ -283,7 +283,7 @@ private fun ProjectList(vm: StudioViewModel, close: () -> Unit) {
                         IconButton(onClick = { menu = true }, enabled = !shelf.busy) {
                             StudioIcon(Glyph.More, appText(R.string.ui_project_options_for) + item.title)
                         }
-                        DropdownMenu(menu, { menu = false }) {
+                        StudioMenu(menu, { menu = false }) {
                             ActionItem(appText(R.string.ui_save_zip), Glyph.Download, !shelf.busy) {
                                 menu = false
                                 copying = item.id
@@ -304,7 +304,7 @@ private fun ProjectList(vm: StudioViewModel, close: () -> Unit) {
         }
         shelf.lookup(copying)?.let { item ->
             val length = Formatter.formatShortFileSize(LocalContext.current, item.bytes)
-            AlertDialog(
+            StudioDialog(
                 onDismissRequest = { copying = null },
                 title = { Text(appText(R.string.ui_copy_of, item.title)) },
                 text = {
@@ -324,7 +324,7 @@ private fun ProjectList(vm: StudioViewModel, close: () -> Unit) {
             )
         }
         shelf.lookup(deleting)?.let { item ->
-            AlertDialog(
+            StudioDialog(
                 onDismissRequest = { deleting = null }, title = { Text(appText(R.string.ui_project_panel_delete, item.title)) },
                 text = {
                     val linked = item.libraryUri in vm.music.book.byId

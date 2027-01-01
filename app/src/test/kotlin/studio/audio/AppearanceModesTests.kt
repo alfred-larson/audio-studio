@@ -5,6 +5,51 @@ import java.lang.reflect.Proxy
 import org.junit.Test
 
 class AppearanceModesTests {
+    @Test fun amoledKeepsItsBlackBackdropAfterRestartAndManualEditsWin() {
+        val store = AppearanceStore(preferences())
+        val dark = Appearance.defaults().withLook(StudioLook.AMOLED)
+        check(dark.expressive && !dark.copy(liquidGlass = true).expressive)
+        check(dark.visuals.brightness == 0 && dark.palette.start == 0 && !dark.particles)
+        for (profile in listOf(dark, dark.toggleMode())) {
+            for (brightness in listOf(0, 7, 10, 78, 100)) {
+                val edited = profile.copy(visuals = profile.visuals.copy(brightness = brightness))
+                store.save(edited)
+                check(store.load() == edited)
+            }
+        }
+    }
+
+    @Test fun panelEntrySurvivesAppearanceChangesAndClampsInvalidPreferences() {
+        val bank = preferences()
+        val store = AppearanceStore(bank)
+        check(!store.load().panelEntry.enabled)
+        val custom = PanelEntry(true, PanelDirection.SCROLL, PanelCurve.SPRING, 467, 82, 91)
+        store.save(Appearance.defaults().copy(panelEntry = custom))
+        val loaded = store.load()
+        check(loaded.panelEntry == custom)
+        check(loaded.toggleMode().panelEntry == custom)
+        for (look in StudioLook.entries) check(loaded.withLook(look).panelEntry == custom)
+        bank.edit().putInt("look_entry_ms", 0).putInt("look_entry_travel", 200)
+            .putInt("look_entry_gap", -1).putString("look_entry_curve", "missing").apply()
+        check(store.load().panelEntry == custom.copy(durationMs = 100, travel = 100, staggerMs = 0,
+            curve = PanelCurve.EASE_OUT))
+    }
+
+    @Test fun savedVerticalEntrancesFollowScrollAndKeepTheirTiming() {
+        val bank = preferences()
+        val store = AppearanceStore(bank)
+        val motion = PanelEntry(true, PanelDirection.SCROLL, PanelCurve.BACK, 761, 77, 21)
+        store.save(Appearance.defaults().copy(panelEntry = motion))
+        for (direction in listOf("ABOVE", "BELOW", "SCROLL")) {
+            bank.edit().putString("look_entry_direction", direction).apply()
+            check(store.load().panelEntry == motion)
+        }
+        for (direction in PanelDirection.entries) {
+            bank.edit().putString("look_entry_direction", direction.name).apply()
+            check(store.load().panelEntry == motion.copy(direction = direction))
+        }
+    }
+
     @Test fun panelMotionRequiresExplicitOptInEvenAfterUpgradingFrom631() {
         val bank = preferences()
         val store = AppearanceStore(bank)
@@ -51,11 +96,31 @@ class AppearanceModesTests {
         check(store.load().particleStyle == ParticleStyle.SNOW && store.load().parallax == 0)
     }
 
+    @Test fun onlyUnmodifiedLavenderGlassMovesToTheNewOptics() {
+        for (dark in listOf(false, true)) {
+            val bank = preferences()
+            val store = AppearanceStore(bank)
+            val preset = Appearance.lavender(dark)
+            val previous = preset.copy(glassDepth = 180, glassDispersion = 100,
+                glassRimWidth = 164, glassTint = 33, panelBlur = 25)
+            store.save(previous)
+            check(store.load() == previous)
+            bank.edit().putInt("look_revision", 627).apply()
+            check(store.load() == preset)
+            for (custom in listOf(previous.copy(panelBlur = 0), previous.copy(glassDepth = 150),
+                previous.copy(glassTint = 46), previous.copy(liquidGlass = false))) {
+                store.save(custom)
+                bank.edit().putInt("look_revision", 627).apply()
+                check(store.load() == custom)
+            }
+        }
+    }
+
     @Test fun panelBlurIsOptionalAndIndependentOfLiquidGlass() {
         val bank = preferences()
         val store = AppearanceStore(bank)
         val original = store.load()
-        check(original.panelBlur == 25 && original.blurDp == 8f)
+        check(original.panelBlur == 2 && original.blurDp in 0.63f..0.65f)
         val plain = original.copy(liquidGlass = false, panelBlur = 0)
         check(!plain.panelEffects)
         for (glass in listOf(false, true)) {
@@ -80,12 +145,12 @@ class AppearanceModesTests {
         val store = AppearanceStore(bank)
         for (dark in listOf(false, true)) {
             val lavender = Appearance.lavender(dark)
-            check(lavender.panelBlur == 25 && lavender.toggleMode().panelBlur == 25)
+            check(lavender.panelBlur == 2 && lavender.toggleMode().panelBlur == 2)
             store.save(lavender.copy(panelBlur = 0))
             check(store.load().panelBlur == 0)
             for (look in StudioLook.entries) {
                 val applied = lavender.withLook(look)
-                val expected = if (look == StudioLook.LAVENDER) 25 else 0
+                val expected = if (look == StudioLook.LAVENDER) 2 else 0
                 check(applied.panelBlur == expected)
                 store.save(applied)
                 bank.edit().remove("look_panel_blur").apply()
@@ -95,8 +160,8 @@ class AppearanceModesTests {
     }
 
     private fun checkGlass(a: Appearance) {
-        check(a.liquidGlass && a.glassDepth == 180 && a.glassDispersion == 100)
-        check(a.glassHighlights == 100 && a.glassRimWidth == 164 && a.glassTint == 33)
+        check(a.liquidGlass && a.glassDepth == 82 && a.glassDispersion == 32)
+        check(a.glassHighlights == 100 && a.glassRimWidth == 24 && a.glassTint == 30)
         check(a.palette.opacity == 84 && a.radius == 32 && a.borders)
     }
 

@@ -135,9 +135,3 @@ internal data class StudioLayout private constructor(private val zones: Map<Layo
 }
 
 internal const val EQ_BAND_COUNT = 10
-
-internal fun List<String>.editorIndex(id: String, eqExpanded: Boolean): Int {
-    val index = indexOf(id)
-    val expandedBefore = eqExpanded && indexOf("eq-header") in 0 until index
-    return if (expandedBefore) index + EQ_BAND_COUNT + 2 else index
-}

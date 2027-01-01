@@ -50,7 +50,7 @@ internal fun BeatTools(vm: StudioViewModel, sweep: SpeedSweep? = null) {
             ) {
                 Text(appText(R.string.ui_snap), fontSize = 13.sp, color = colors.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
-                Switch(checked = beats.magnetic, onCheckedChange = null)
+                StudioSwitch(beats.magnetic, beats::align)
             }
         }
     }
@@ -61,19 +61,19 @@ internal fun BeatTools(vm: StudioViewModel, sweep: SpeedSweep? = null) {
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         for (size in listOf(1, 2, 4, 8, 16, 32, 64)) {
             val fitted = sweep?.let { grid.fit(it, size) }
-            val slice = if (sweep == null) grid.slice(vm.cursor, size, audio.frames) else null
+            val slice = if (sweep == null) grid.slice(vm.selection.source(vm.cursor, vm.reversed), size, audio.frames) else null
             val selected = when {
                 fitted != null -> abs(fitted.seconds - sweep.seconds) < 1e-7
-                slice != null -> abs((vm.end - vm.start) - grid.period * size) <= 1
+                slice != null -> abs(vm.selection.range.length - grid.period * size) <= 1
                 else -> false
             }
-            FilterChip(
+            StudioChip(
                 selected = selected, enabled = !vm.busy && (slice != null || fitted != null),
                 onClick = {
                     if (fitted != null) vm.setSweep(fitted) else {
-                        grid.slice(vm.playerPosition(), size, audio.frames)?.let { (a, b) ->
+                        grid.slice(vm.selection.source(vm.playerPosition(), vm.reversed), size, audio.frames)?.let { (a, b) ->
                             vm.crop(a, b)
-                            vm.seek(a)
+                            vm.seek(vm.start)
                         }
                     }
                 },
@@ -82,7 +82,8 @@ internal fun BeatTools(vm: StudioViewModel, sweep: SpeedSweep? = null) {
         }
     }
     if (sweep == null) {
-        ToggleRow(appText(R.string.ui_loop_selection), vm.repeatMode == RepeatMode.TRACK, Glyph.RepeatOne, vm::loopSelection)
+        ToggleRow(appText(if (vm.selection.inside) R.string.ui_loop_kept else R.string.ui_loop_selection),
+            vm.repeatMode == RepeatMode.TRACK, Glyph.RepeatOne, vm::loopSelection)
     }
 }
 
@@ -102,9 +103,9 @@ private fun TempoDialog(vm: StudioViewModel, audio: AudioSource, close: () -> Un
     }
     fun position(): Long {
         val at = vm.playerPosition().coerceIn(vm.start, vm.end - 1)
-        return if (!vm.bypass && vm.params[Param.REVERSE] > .5) vm.start + vm.end - 1 - at else at
+        return vm.selection.source(at, vm.reversed)
     }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_beat_grid)) },
         text = {
@@ -118,9 +119,9 @@ private fun TempoDialog(vm: StudioViewModel, audio: AudioSource, close: () -> Un
                     enabled = !editor.running, modifier = Modifier.fillMaxWidth()) {
                     Text(if (editor.running) appText(R.string.ui_analyzing) else appText(R.string.ui_detect_tempo))
                 }
-                if (editor.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (editor.running) StudioProgress(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    StudioTextField(
                         value = input, onValueChange = { text ->
                             if (text.length <= 7 && text.all { it.isDigit() || it in ".," }) input = text
                         },
@@ -135,7 +136,7 @@ private fun TempoDialog(vm: StudioViewModel, audio: AudioSource, close: () -> Un
                         StudioIcon(Glyph.Check, appText(R.string.ui_apply_tempo))
                     }
                 }
-                OutlinedButton(onClick = {
+                StudioButton(style = ButtonStyle.OUTLINE, onClick = {
                     keyboard?.hide()
                     haptics.click()
                     editor.tap(position(), vm.playing)
@@ -148,7 +149,7 @@ private fun TempoDialog(vm: StudioViewModel, audio: AudioSource, close: () -> Un
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (factor in listOf(.5, 2.0)) {
                             val next = grid.rescale(factor)
-                            OutlinedButton(enabled = next != null, onClick = { editor.set(next) },
+                            StudioButton(style = ButtonStyle.OUTLINE, enabled = next != null, onClick = { editor.set(next) },
                                 modifier = Modifier.weight(1f)) {
                                 Text(if (factor == .5) "÷ 2" else "× 2")
                             }

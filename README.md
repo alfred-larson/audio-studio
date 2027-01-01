@@ -4,7 +4,7 @@
 
 Music player and audio editor for Android 8.0+.
 
-**[Download APK](https://github.com/alfred-larson/audio-studio/releases/latest)** · [Build](#build) · [Русский](README.ru.md)
+**[Stable APK](https://github.com/alfred-larson/audio-studio/releases/latest)** · [6.31.2 beta](https://github.com/alfred-larson/audio-studio/releases/tag/v6.31.2) · [Build](#build) · [Русский](README.ru.md)
 
 ## Effects
 
@@ -50,6 +50,7 @@ Music player and audio editor for Android 8.0+.
 <summary>Gestures, precision trimming, beats and meters</summary>
 
 - Pinch to zoom, tap to seek, hold to add a marker
+- Keep the selection or cut it out and join the remaining parts.
 - Trim at the playhead, move edges or the selection, nudge by one sample or 1/10/100 ms
 - Silence threshold −60/−48/−36 dB, quiet edges, loop seam matching
 - Named, color-coded markers, jump to marker, select to next marker or end, [split into files](#export)
@@ -109,7 +110,7 @@ Music player and audio editor for Android 8.0+.
 <details>
 <summary>Track management, playlists and servers</summary>
 
-- Artwork, lyrics, queue, file details and duration before and after edits.
+- Swipe artwork to preview the next or previous track. Lyrics, queue, file details and duration before and after edits.
 - Timer for 1–120 minutes or until the track or selection ends, optional 8-second fade-out. Transitions for ready local and offline tracks.
 - Android sharing, albums, artists, folders, sources, sorting and offline filter.
 - Create and rename playlists, pin the list, play next, reorder, hold the first and last tracks to select a range.
@@ -149,19 +150,21 @@ Music player and audio editor for Android 8.0+.
 ## Customization
 
 - **Layout** · reorder or hide sections, effects, buttons and tabs
-- **Appearance** · 16 themes, light and dark modes, colors from artwork, 19 bundled fonts
+- **Appearance** · 16 themes, light and dark modes, colors from artwork, 33 bundled fonts
 - **Background** · photo, muted video loop, 14 animations, 43 presets, music response, particles
-- **Panels** · Liquid Glass, blur, borders, corners, tilt and 3D parallax
+- **Styles** · Lavender with Liquid Glass, AMOLED with Material 3 Expressive
+- **Panels** · blur, borders, corners, tilt, 3D parallax and scroll animations
 - **Languages** · English, Russian, Ukrainian. Automatic selection on first launch.
 
 <details>
 <summary>Themes, fonts, backgrounds, particles and interface options</summary>
 
-- Defaults · dark Lavender, Unbounded, 32 dp corners, 25% blur.
+- Defaults · dark Lavender, Unbounded, 32 dp corners, 2% blur.
 - Reset a section or the entire layout. Hold the Audio Studio title to access hidden controls.
 - HEX/RGB for both background colors, accent, panels, icons and text. Solid color, vertical or diagonal gradient, glow.
 - Liquid Glass · refraction, chromatic aberration, highlights, 8–164 dp rim, tint. Panels · opacity and blur.
 - Panel and button corners up to 32 dp. Buttons · filled, tonal, outlined. Icons · rounded, outlined, sharp, 80–125%.
+- Panel entry · follow the scroll direction, slide from either side or alternate. Easing, duration, distance and stagger.
 - Haptics, animation speed 50–200%, text size 85–125%, language selection in **Appearance → Themes**.
 - Background · effect versions, theme colors, hue, brightness, speed, resolution, 60/90/120 FPS, HDR on compatible Android 13+ devices.
 - Snow, stars, pixel stars, fireflies, bubbles, comets. Density 10–250%, speed 25–300%. Snow and bubbles respond to tilt.
@@ -171,7 +174,7 @@ Music player and audio editor for Android 8.0+.
 
 **Backgrounds** · Liquid Metal, Iridescent Chrome, Holographic Waves, Rainbow Fluid, Aurora, Neon Plasma, Metallic Waves, Particles, Mesh Gradient, Nebula Galaxy, Event Horizon, Deepwater Glass, Mercury Droplet, Flowing Foil.
 
-**Fonts** · system, Unbounded, Onest, Inter, Manrope, Rubik, Nunito, Comfortaa, Russo One, Monocraft, JetBrains Mono, Fira Code, IBM Plex Mono, Space Grotesk, Outfit, Orbitron, Exo 2, Rajdhani, Oxanium, Audiowide.
+**Fonts** · system, Unbounded, Onest, Inter, Manrope, Rubik, Nunito, Comfortaa, Russo One, Monocraft, JetBrains Mono, Fira Code, IBM Plex Mono, Space Grotesk, Outfit, Orbitron, Exo 2, Rajdhani, Oxanium, Audiowide, Tektur, TikTok Sans, Montserrat Alternates, Rubik Glitch, Tiny5, SN Pro, Jura, Rubik Bubbles, Geist, Handjet, Oswald, Rubik Wet Paint, Gabriela, Pacifico.
 
 </details>
 
@@ -181,7 +184,7 @@ Music player and audio editor for Android 8.0+.
 
 ## Build
 
-JDK 17, Android SDK 35, NDK 28.2.13676358, CMake 3.22.1. Set `ANDROID_HOME` or `sdk.dir` in `local.properties`.
+JDK 17, Android SDK 37.0, NDK 28.2.13676358, CMake 3.22.1. Set `ANDROID_HOME` or `sdk.dir` in `local.properties`.
 
 ```sh
 # Debug APK and unit tests

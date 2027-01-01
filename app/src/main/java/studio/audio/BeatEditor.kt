@@ -86,11 +86,11 @@ internal class BeatEditor(
         }
     }
 
-    fun trim(from: Long, to: Long, start: Long, end: Long, total: Long): Pair<Long, Long> {
+    fun trim(from: Long, to: Long, start: Long, end: Long, total: Long, inside: Boolean = false): Pair<Long, Long> {
         val beats = grid?.takeIf { magnetic } ?: return from to to
         // Only snap the edited edge. Never round a precise opposite edge through Float.
         val left = if (from == start) start else beats.nearest(from, total)
         val right = if (to == end) end else beats.nearest(to, total)
-        return if (right - left >= minOf(total, 240L)) left to right else start to end
+        return if (right - left >= (if (inside) 0L else minOf(total, MIN_CUT_FRAMES))) left to right else start to end
     }
 }

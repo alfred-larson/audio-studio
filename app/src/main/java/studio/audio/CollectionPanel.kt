@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -157,8 +158,9 @@ private fun CollectionTracks(
             }
             Spacer(Modifier.height(8.dp))
         }
-        items(songs, key = { it.uri }) { song ->
-            SavedTrackRow(vm, song, { play(vm.music.choose(song, OPEN_ALBUM, songs)) }, { inspect = song })
+        itemsIndexed(songs, key = { _, song -> song.uri }) { index, song ->
+            SavedTrackRow(vm, song, { play(vm.music.choose(song, OPEN_ALBUM, songs)) }, { inspect = song },
+                first = index == 0, last = index == songs.lastIndex)
         }
     }
 }
@@ -176,7 +178,7 @@ private fun CollectionGrid(
         items
     }
     when {
-        results == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        results == null -> StudioProgress(Modifier.fillMaxWidth())
         results.isEmpty() -> Text(when {
             query.isNotBlank() -> appText(R.string.ui_no_matches)
             saved -> appText(R.string.ui_tracks_on_this_device_and_offline_copies)
@@ -240,8 +242,7 @@ internal fun CollectionPanel(
             else -> close()
         }
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         BackHandler(active != null || search, onBack = ::back)
         Column(Modifier.fillMaxWidth().fillMaxHeight(.93f)
             .nestedScroll(LibraryScrollBoundary).draggable(rememberDraggableState { }, Orientation.Vertical)
@@ -263,7 +264,7 @@ internal fun CollectionPanel(
                     }) { StudioIcon(Glyph.Download, appText(R.string.ui_offline_only), Modifier.size(21.dp)) }
                     Box {
                         IconButton(onClick = { menu = true }) { StudioIcon(Glyph.FilterAlt, appText(R.string.ui_sort_collection)) }
-                        DropdownMenu(menu, { menu = false }) {
+                        StudioMenu(menu, { menu = false }) {
                             CollectionOrder.entries.forEach { option ->
                                 DropdownMenuItem(
                                     leadingIcon = {
@@ -286,17 +287,17 @@ internal fun CollectionPanel(
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     for (category in CollectionKind.entries) {
-                        FilterChip(
+                        StudioChip(
                             selected = kind == category,
                             leadingIcon = { StudioIcon(category.icon(), null, Modifier.size(17.dp)) },
-                            label = { Text(category.label) }, shape = studioButtonShape,
+                            label = { Text(category.label) },
                             onClick = { kind = category; grid.requestScrollToItem(0) }
                         )
                     }
                 }
             }
             when {
-                page == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                page == null -> StudioProgress(Modifier.fillMaxWidth())
                 group != null -> key(group.key) {
                     CollectionTracks(vm, group) { request -> close(); play(request) }
                 }

@@ -55,6 +55,8 @@ internal fun LibraryQuery(
         if (value.isNotBlank()) submit?.invoke()
     }
     val colors = MaterialTheme.colorScheme
+    val glass = LocalAppearance.current.liquidGlass
+    val expressive = LocalAppearance.current.expressive
     OutlinedTextField(
         value = value, onValueChange = { update(it.take(maxLength)) },
         singleLine = true,
@@ -74,7 +76,7 @@ internal fun LibraryQuery(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { update("") }) { StudioIcon(Glyph.Close, appText(R.string.ui_clear_search), Modifier.size(20.dp)) }
                 if (submit != null) {
-                    FilledIconButton(onClick = ::search, enabled = value.isNotBlank(), modifier = Modifier.padding(end = 4.dp)) {
+                    StudioActionButton(onClick = ::search, enabled = value.isNotBlank(), modifier = Modifier.padding(end = 4.dp)) {
                         StudioIcon(Glyph.Forward, appText(R.string.ui_search), Modifier.size(21.dp))
                     }
                 }
@@ -87,13 +89,21 @@ internal fun LibraryQuery(
         textStyle = MaterialTheme.typography.bodyMedium,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { search() }),
-        shape = MaterialTheme.shapes.medium,
+        shape = if (expressive) studioButtonShape else MaterialTheme.shapes.medium,
         colors = OutlinedTextFieldDefaults.colors(
-            unfocusedContainerColor = colors.surfaceVariant.copy(.76f),
-            focusedContainerColor = colors.surface,
-            unfocusedBorderColor = colors.outlineVariant
+            unfocusedContainerColor = when {
+                glass -> Color.Transparent
+                expressive -> colors.surfaceContainerHighest
+                else -> colors.surfaceVariant.copy(.76f)
+            },
+            focusedContainerColor = when {
+                glass -> colors.primary.copy(.09f)
+                expressive -> colors.surfaceContainerHigh
+                else -> colors.surface
+            },
+            unfocusedBorderColor = if (glass || expressive) Color.Transparent else colors.outlineVariant
         ),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus)
+        modifier = Modifier.fillMaxWidth().insetGlass(colors.surface.copy(.36f)).focusRequester(focus)
     )
 }
 
@@ -121,18 +131,20 @@ internal fun catalogMatches(vm: StudioViewModel, input: String): SearchResults? 
     val device = vm.device
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phone = if (term.length >= 2 && device.inSearch) {
-        val scanned by produceState<DeviceIndex?>(null, device, lifecycle, device.revision) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                try {
-                    delay(240)
-                    value = device.forSearch()
-                    awaitCancellation()
-                } finally {
-                    value = null
+        key(device, lifecycle, device.revision) {
+            val scanned by produceState<DeviceIndex?>(null) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    try {
+                        delay(240)
+                        value = device.forSearch()
+                        awaitCancellation()
+                    } finally {
+                        value = null
+                    }
                 }
             }
+            scanned
         }
-        scanned
     } else null
 
     val saved = vm.playlist
@@ -227,7 +239,9 @@ internal fun PlayableSong(
     val current = vm.currentTrackUri == track.uri
     val added = track.uri in vm.music.book.byId
     Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+        Modifier.fillMaxWidth().then(
+            if (LocalAppearance.current.expressive) Modifier.trackSurface(i == 0, i == tracks.lastIndex, current)
+            else Modifier.clip(MaterialTheme.shapes.small))
             .combinedClickable(
                 enabled = canPlay,
                 hapticFeedbackEnabled = vm.hapticsEnabled,
@@ -237,7 +251,7 @@ internal fun PlayableSong(
                 },
                 onLongClickLabel = appText(R.string.ui_catalog_panel_add_to_playlist),
                 onLongClick = { save = true }
-            ).heightIn(min = 64.dp),
+            ).trackInset().heightIn(min = 64.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (discovery || !track.remote) {

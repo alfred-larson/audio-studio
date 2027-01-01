@@ -28,7 +28,10 @@ internal fun selectedStream(track: OnlineTrack, info: JSONObject): OnlineStream 
                 else -> false
             })
         }
-        is YoutubeTrack -> require(!hls) { appText(R.string.ui_no_audio_stream_available_for_this_track) }
+        is YoutubeTrack -> {
+            require(info.optString("id") == track.id)
+            require(hostedBy("googlevideo.com") || hostedBy("youtube.com"))
+        }
     }
     val headers = mutableMapOf<String, String>()
     val raw = info.optJSONObject("http_headers")

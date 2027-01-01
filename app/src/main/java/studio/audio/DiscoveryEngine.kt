@@ -72,10 +72,12 @@ private fun TasteSong.signatures(): List<String> =
 
 private class ArtistPreference(tracks: List<TasteSeed>) {
     val strength = ln(1.0 + tracks.size)
-    val affinity = strength * .52 + ln(1.0 + tracks.count { it.liked }) * 1.45 + tracks.maxOf { it.recency() }
+    val affinity = strength * .52 + ln(1.0 + tracks.count { it.liked }) * 1.45
 }
 
-private fun TasteSeed.recency() = if (recent < 0) 0.0 else 1.20 / (1.0 + recent * .115)
+// A short listening session is one signal, not a second vote for every song by its artists.
+private val TasteSeed.justPlayed get() = !liked && recent in 0..7
+private fun TasteSeed.recency() = if (recent < 0) 0.0 else .30 / (1.0 + recent * .15)
 
 internal class TasteProfile(
     saved: List<TasteSeed>, private val state: TasteState, peers: List<TasteRadio> = emptyList()
@@ -120,23 +122,75 @@ internal class TasteProfile(
     private fun affinity(s: TasteSeed) = 1.0 + (friends[s.song.author]?.affinity ?: 0.0) +
         (if (s.liked) 1.35 else 0.0) + s.recency() + (if (s.song.id in positive) 1.45 else 0.0)
 
-    /** Prefer new artists, favourites and recent listens. Do not query all titles on a refresh. */
+    private fun missed(seed: TasteSeed, now: Long) =
+        state.misses[seed.song.key]?.let { now - it in 0..DISCOVERY_MISS } == true
+
+    fun needsVariety(fresh: List<TasteRadio>, now: Long): Boolean {
+        if (fresh.size < 3) return false
+        val artists = fresh.groupingBy { it.seed.author }.eachCount()
+        if (artists.values.none { it * 2 > fresh.size } &&
+            fresh.count { byKey[it.seed.key]?.justPlayed == true } * 2 <= fresh.size) return false
+        return eligible.any { !it.justPlayed && it.song.author !in artists && !missed(it, now) }
+    }
+
+    private data class Draw(val seed: TasteSeed, val order: Double)
+
+    /** Draw artists first, then alternate favourites, the wider library and recent listens.
+     * The caller may use just the first one, four or six entries. */
     fun plan(now: Long, random: Random, count: Int): List<TasteSong> {
         if (count < 1) return emptyList()
         val cached = state.radios.filter { usable(it) && now - it.collected in 0..DISCOVERY_FRESH }
-        val fresh = cached.map { it.seed.key }.toSet()
+        val fresh = cached.mapTo(hashSetOf()) { it.seed.key }
         val covered = cached.groupingBy { it.seed.author }.eachCount()
-        val nearby = cached.flatMap { r -> r.tracks.take(10).map { it.author }.distinct() }.toSet()
-        val ordered = eligible.asSequence().filter {
-            it.song.key !in fresh && state.misses[it.song.key]?.let { t -> now - t in 0..DISCOVERY_MISS } != true
-        }.map { s ->
-            val weight = affinity(s) + random.nextDouble() * .75 - (covered[s.song.author] ?: 0) * 1.4 -
-                (if (s.song.author in nearby && !s.liked) .85 else 0.0)
-            s.song to weight
-        }.sortedByDescending { it.second }.map { it.first }.toList()
-        val primary = ordered.distinctBy { it.author }.take(count)
-        if (primary.size == count) return primary
-        return primary + ordered.filterNot { it in primary }.take(count - primary.size)
+        val nearby = cached.flatMap { r -> r.tracks.take(10).map { it.author } }.toSet()
+        val voted = state.positive.firstOrNull()?.key
+        val choices = eligible.filter {
+            it.song.key !in fresh && !missed(it, now)
+        }.groupBy { it.song.author }
+        val artists = ArrayList<Draw>(choices.size)
+        val extras = ArrayList<Draw>()
+        for ((artist, tracks) in choices) {
+            // Sampling without replacement. An album does not get a ticket per track.
+            val cost = 1.0 + (covered[artist] ?: 0) * 2.0 + (if (artist in nearby) .8 else .0)
+            var first: Draw? = null
+            for (seed in tracks) {
+                val order = if (seed.song.key == voted) -1.0 else
+                    -ln(1.0 - random.nextDouble()) * tracks.size * cost / affinity(seed)
+                val draw = Draw(seed, order)
+                if (first == null || draw.order < first.order) {
+                    if (first != null && choices.size < count) extras += first
+                    first = draw
+                } else if (choices.size < count) extras += draw
+            }
+            artists += checkNotNull(first)
+        }
+        val favorites = ArrayDeque<Draw>()
+        val recent = ArrayDeque<Draw>()
+        val library = ArrayDeque<Draw>()
+        artists.sortBy { it.order }
+        for (draw in artists) when {
+            draw.seed.liked -> favorites.addLast(draw)
+            draw.seed.justPlayed -> recent.addLast(draw)
+            else -> library.addLast(draw)
+        }
+        val result = ArrayList<TasteSong>(minOf(count, eligible.size))
+        var recentCount = cached.count { byKey[it.seed.key]?.justPlayed == true }
+        while (result.size < minOf(artists.size, count)) {
+            val next = when {
+                favorites.isNotEmpty() && result.size % 3 == 0 -> favorites
+                recent.isNotEmpty() && recentCount * 5 < cached.size + result.size -> recent
+                library.isNotEmpty() -> library
+                favorites.isNotEmpty() -> favorites
+                else -> recent
+            }.removeFirst().seed
+            if (next.justPlayed) recentCount++
+            result += next.song
+        }
+        if (result.size < count) {
+            extras.sortBy { it.order }
+            for (draw in extras.take(count - result.size)) result += draw.seed.song
+        }
+        return result
     }
 
     private data class Evidence(val seed: TasteSong, val score: Double, val position: Int, val close: Boolean)
@@ -211,7 +265,7 @@ internal class TasteProfile(
             // One isolated saved track is weaker evidence for an unfamiliar
             // artist than a recurring source or an explicit listening signal.
             val start = byKey.getValue(top.seed.key)
-            val strong = start.liked || start.recent >= 0 || (friends[top.seed.author]?.strength ?: 0.0) >= 1.0
+            val strong = start.liked || (friends[top.seed.author]?.strength ?: 0.0) >= 1.0
             val confirmed = strong || c.links.size > 1 || s.author in friends || otherTrack || otherArtist
             val discovery = when {
                 strong -> 1.0
@@ -269,17 +323,21 @@ internal class TasteProfile(
                 val m = byArtist[o.pick.song.author] ?: 0
                 val repeats = sourceCounts[o.pick.reason.author] ?: 0
                 return o.score - minOf(1.85, .12 * n) - .83 * m -
-                    repeats * (1.0 - o.discovery) +
+                    repeats * (1.0 - .55 * o.discovery) +
                     (if (n == 0 && count >= 10) 1.65 * o.discovery else 0.0) -
                     (if (n >= cap) 12.0 else 0.0) -
                     (if (o.familiar && familiar >= count * .48) 1.55 else 0.0)
             }
-            val best = pool.maxBy(::value)
-            pool.remove(best)
+            // Once a title or artist is exhausted, discard all its remaining
+            // duplicates together instead of rescoring the entire pool per duplicate.
+            pool.removeAll { option ->
+                val song = option.pick.song
+                val limitForArtist = if ((friends[song.author]?.strength ?: 0.0) >= 1.0) 4 else 2
+                song.base in works || (byArtist[song.author] ?: 0) >= limitForArtist
+            }
+            val best = pool.maxByOrNull(::value) ?: break
             val song = best.pick.song
-            val artistLimit = if ((friends[song.author]?.strength ?: 0.0) >= 1.0) 4 else 2
-            if ((byArtist[song.author] ?: 0) >= artistLimit) continue
-            if (!works.add(song.base)) continue
+            works.add(song.base)
             byArtist[song.author] = (byArtist[song.author] ?: 0) + 1
             byGroup[best.group] = (byGroup[best.group] ?: 0) + 1
             val reason = best.pick.reason.author

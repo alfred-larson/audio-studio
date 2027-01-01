@@ -30,7 +30,7 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = { if (!busy) close() },
         title = { Text(appText(R.string.ui_where_to_search)) },
         text = {
@@ -38,7 +38,8 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
                 Text(appText(R.string.ui_when_you_tap_search), color = colors.primary, style = MaterialTheme.typography.titleSmall)
                 Text(appText(R.string.ui_only_the_sources_you_select_receive_your), style = MaterialTheme.typography.bodyMedium)
                 for (site in SearchSite.entries) {
-                    SourceCheck(site.label, site in sites, site.icon) { enabled ->
+                    SourceCheck(site.label, site in sites, site.icon,
+                        first = site == SearchSite.entries.first(), last = site == SearchSite.entries.last()) { enabled ->
                         sites = if (enabled) sites + site else sites - site
                     }
                 }
@@ -47,7 +48,7 @@ internal fun SearchOptions(vm: StudioViewModel, close: () -> Unit) {
                         Text(network.error.orEmpty(), color = colors.error)
                         TextButton(onClick = network::prepare) { Text(appText(R.string.ui_check_connections)) }
                     }
-                    accounts == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    accounts == null -> StudioProgress(Modifier.fillMaxWidth())
                     accounts.isEmpty() -> Text(
                         appText(R.string.ui_connected_opensubsonic_and_jellyfin_servers_will_appear),
                         Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall,
@@ -104,12 +105,15 @@ internal val SearchSite.icon get() = when (this) {
 }
 
 @Composable
-private fun SourceCheck(name: String, checked: Boolean, glyph: Glyph, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = change)
-        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SourceCheck(
+    name: String, checked: Boolean, glyph: Glyph, first: Boolean = true, last: Boolean = true, change: (Boolean) -> Unit
+) {
+    Row(Modifier.fillMaxWidth().trackSurface(first, last, checked)
+        .toggleable(checked, role = Role.Checkbox, onValueChange = change)
+        .trackInset().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
         SectionIcon(glyph)
         Text(name, Modifier.weight(1f), fontSize = 14.sp)
-        Checkbox(checked, onCheckedChange = null, modifier = Modifier.padding(horizontal = 14.dp))
+        StudioChoiceMark(checked, modifier = Modifier.padding(horizontal = 14.dp))
     }
 }
 
@@ -136,7 +140,7 @@ internal fun ServerMatchGroup(
         }
     }
     when {
-        response.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        response.loading -> StudioProgress(Modifier.fillMaxWidth())
         response.error != null -> {
             Text(response.error.orEmpty(), color = colors.error, fontSize = 14.sp)
             TextButton(onClick = attempt::load) { Text(appText(R.string.ui_try_again)) }

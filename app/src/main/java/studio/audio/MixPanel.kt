@@ -91,7 +91,7 @@ internal fun HomeMix(vm: StudioViewModel, open: () -> Unit, play: (PlayRequest) 
             Text(summary, color = colors.onPrimaryContainer.copy(.85f), style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.width(7.dp))
-        FilledIconButton(enabled = !vm.busy && songs.isNotEmpty(), modifier = Modifier.size(48.dp),
+        StudioActionButton(enabled = !vm.busy && songs.isNotEmpty(), modifier = Modifier.size(48.dp),
             onClick = { play(mixRequest(MixStyle.DAILY, songs)) }) {
             StudioIcon(Glyph.PlayArrow, appText(R.string.ui_play_my_mix), Modifier.size(28.dp))
         }
@@ -113,8 +113,7 @@ internal fun MixPanel(vm: StudioViewModel, close: () -> Unit, play: (PlayRequest
         close()
         play(mixRequest(style, tracks, index))
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         Column(
             Modifier.fillMaxWidth().fillMaxHeight(.91f)
                 .nestedScroll(LibraryScrollBoundary).draggable(rememberDraggableState { }, Orientation.Vertical)
@@ -131,7 +130,7 @@ internal fun MixPanel(vm: StudioViewModel, close: () -> Unit, play: (PlayRequest
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (choice in MixStyle.entries) {
-                    FilterChip(selected = style == choice, onClick = {
+                    StudioChip(selected = style == choice, onClick = {
                         if (style != choice) {
                             style = choice
                             variation = 0
@@ -142,7 +141,7 @@ internal fun MixPanel(vm: StudioViewModel, close: () -> Unit, play: (PlayRequest
             }
             PlaylistNotice(vm.music)
             if (tracks == null) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
+                StudioProgress(Modifier.fillMaxWidth().padding(top = 12.dp))
                 return@Column
             }
             LazyColumn(state = list, modifier = Modifier.fillMaxWidth().weight(1f),
@@ -165,7 +164,7 @@ internal fun MixPanel(vm: StudioViewModel, close: () -> Unit, play: (PlayRequest
                                 Spacer(Modifier.width(6.dp))
                                 Text(appText(R.string.ui_mix_panel_play) + tracks.size)
                             }
-                            OutlinedIconButton(onClick = { saving = tracks }, modifier = Modifier.size(48.dp)) {
+                            StudioActionButton(style = ButtonStyle.OUTLINE, onClick = { saving = tracks }, modifier = Modifier.size(48.dp)) {
                                 StudioIcon(Glyph.QueueMusic, appText(R.string.ui_save_to_playlist))
                             }
                         }

@@ -14,10 +14,9 @@ fun main() {
     check(restored.editor(true).take(3) == listOf("eq-header", "echo", "player"))
     check("crop" !in restored.editor(true) && "wave" !in restored.player())
     check(restored[LayoutZone.PLAYER].size == LayoutZone.PLAYER.labels.size)
-    check(restored.editor(true).editorIndex("player", true) == 14)
-    check(restored.editor(true).editorIndex("player", false) == 2)
-    check(restored.editor(true).editorIndex("crop", true) == -1)
-    check(restored.toggle(LayoutZone.EDITOR, "eq-header").editor(true).editorIndex("player", true) == 1)
+    check(restored.editor(true).indexOf("player") == 2)
+    check(restored.editor(true).indexOf("crop") == -1)
+    check(restored.toggle(LayoutZone.EDITOR, "eq-header").editor(true).indexOf("player") == 1)
 
     fun StudioLayout.none(zone: LayoutZone) = visible(zone).fold(this) { current, id -> current.toggle(zone, id) }
     check("pages" !in defaults.none(LayoutZone.PAGES).listening())
@@ -49,10 +48,9 @@ fun main() {
         check(layout[zone].size == zone.labels.size)
         if (it % 10 == 0) check(StudioLayout.decode(layout.encode()) == layout)
         val visible = layout.editor(random.nextBoolean())
-        val expanded = visible.flatMap { name ->
-            if (name == "eq-header") listOf(name, "options") + (0 until 10).map(Int::toString) + "reset" else listOf(name)
-        }
-        for (key in LayoutZone.EDITOR.labels.keys) check(visible.editorIndex(key, true) == expanded.indexOf(key))
+        check(visible.distinct() == visible)
+        check(visible.count { key -> key == "eq-header" } <= 1)
+        check(visible.all { key -> key in LayoutZone.EDITOR.labels })
     }
     for (zone in LayoutZone.entries) layout = layout.reset(zone)
     check(layout == defaults)

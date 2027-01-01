@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.*
@@ -34,7 +34,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +62,7 @@ internal fun compactLibrary(): Boolean {
     return height < 635 || height / density.fontScale < 540 || WindowInsets.ime.getBottom(density) > 0
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibrarySheet(
@@ -82,6 +82,9 @@ internal fun LibrarySheet(
             else -> MusicTab.MINE
         })
     }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
+    val preview = remember(vm, scope) { PreviewSession(scope, OnlinePreview(context), vm.youtube::stream) }
     val recommendations = vm.catalog.network.sites.isNotEmpty()
     val tab = if (selection == MusicTab.FOR_YOU && !recommendations) MusicTab.FIND else selection
     val keyboard = LocalSoftwareKeyboardController.current
@@ -105,28 +108,22 @@ internal fun LibrarySheet(
         }
     }
     vm.imports.change?.let { PlaylistUpdate(vm.imports, it) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val play: (PlayRequest) -> Unit = {
         keyboard?.hide()
         openTrack(it)
         if (!hasPlayer || !vm.keepBrowsing) dismiss()
     }
-    ModalBottomSheet(
+    StudioSheet(
         onDismissRequest = dismiss,
-        sheetState = sheet,
-        containerColor = scheme.surface.copy(alpha = if (LocalVisualMode.current.simple) 1f else .94f),
-        contentColor = scheme.onSurface,
-        scrimColor = scheme.background.copy(alpha = .26f),
-        tonalElevation = 0.dp,
+        overBackdrop = true,
         dragHandle = {
             Box(Modifier.fillMaxWidth().height(if (compact) 22.dp else 30.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(42.dp, 4.dp).background(scheme.outline, CircleShape))
+                Box(Modifier.size(42.dp, 4.dp).background(scheme.onSurfaceVariant.copy(.55f), CircleShape))
             }
         }
     ) {
-        ListeningSheetBars()
         Column(
-            Modifier.fillMaxWidth().fillMaxHeight(.95f)
+            Modifier.fillMaxWidth().fillMaxHeight()
                 .nestedScroll(LibraryScrollBoundary)
                 // Only the handle above this column can drag the sheet.
                 .draggable(rememberDraggableState { }, Orientation.Vertical)
@@ -157,7 +154,7 @@ internal fun LibrarySheet(
                 MusicTab.MINE -> if (vm.offline.opened) OfflinePanel(vm, play)
                     else LocalMusic(vm, libraryList, openLink, play)
                 MusicTab.FIND, MusicTab.FOR_YOU -> key(tab) {
-                    SearchPanel(vm, youtubeList, saveOnline, openLink, play,
+                    SearchPanel(vm, preview, youtubeList, saveOnline, openLink, play,
                         discover = tab == MusicTab.FOR_YOU,
                         addMusic = {
                             vm.offline.opened = false
@@ -176,11 +173,13 @@ internal fun LibrarySheet(
                 (vm.offline.active != null || vm.offline.message != null)
             if (importing || vm.music.notice != null || progress || pinHint != null) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).semantics {
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).insetGlass().semantics {
                         liveRegion = LiveRegionMode.Polite
                     },
                     shape = MaterialTheme.shapes.medium,
-                    color = scheme.surfaceVariant
+                    color = if (LocalAppearance.current.liquidGlass) Color.Transparent
+                        else scheme.surfaceVariant,
+                    contentColor = scheme.onSurface
                 ) {
                     Box(Modifier.fillMaxWidth().padding(start = 12.dp), contentAlignment = Alignment.CenterStart) {
                         when {
@@ -193,7 +192,7 @@ internal fun LibrarySheet(
                     }
                 }
             }
-            if (!compact && !vm.previewPlaying) {
+            if (!compact && !preview.playing) {
                 LibraryPlayback(vm, listen = { showTrack(true) }, edit = { showTrack(false) })
             }
         }
@@ -205,10 +204,10 @@ private fun MusicTabs(current: MusicTab, recommendations: Boolean, select: (Musi
     val haptics = rememberPixelHaptics()
     val scheme = MaterialTheme.colorScheme
     val tabs = remember(recommendations) { MusicTab.entries.filter { recommendations || it != MusicTab.FOR_YOU } }
-    val measurer = rememberTextMeasurer()
+    val measurer = LocalStudioMeasurer.current
     val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-        .background(scheme.surfaceVariant).padding(4.dp)) {
+        .studioFill(scheme.surfaceVariant, scheme.surface.copy(.33f)).padding(4.dp)) {
         // Use the selected typeface and system text scale. Keep all labels visible
         // before spending spare width on icons. Don't let a wide label eat a neighbour.
         val density = LocalDensity.current
@@ -240,30 +239,22 @@ private fun MusicTabs(current: MusicTab, recommendations: Boolean, select: (Musi
         val font = if (reduce) (12f * shrink).sp else 13.sp
         val rowHeight = if (wrap) with(density) { (32f * shrink).sp.toDp() + 8.dp } else 42.dp
         val space = ((room - total(sizes, icons)) / tabs.size).coerceAtLeast(0f)
-        Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEachIndexed { index, tab ->
-                val active = tab == current
-                val ink = if (active) scheme.onPrimary else scheme.onSurface
-                val weight = space + maxOf(touch, sizes[index] + ln + if (icons) icon else 0f)
-                Row(
-                    Modifier.weight(weight).clip(MaterialTheme.shapes.medium)
-                        .background(if (active) scheme.primary else androidx.compose.ui.graphics.Color.Transparent)
-                        .selectable(active, role = Role.Tab) {
-                            if (!active) {
-                                haptics.click()
-                                select(tab)
-                            }
-                        }.heightIn(min = rowHeight).padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (icons) {
-                        StudioIcon(tab.icon, null, Modifier.size(17.dp), ink)
-                        Spacer(Modifier.width(5.dp))
-                    }
-                    Text(tab.title, style = style, fontSize = font, lineHeight = (16f * shrink).sp,
-                        color = ink, maxLines = if (wrap) 2 else 1,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        val weights = sizes.map { space + maxOf(touch, it + ln + if (icons) icon else 0f) }
+        Box(Modifier.selectableGroup()) {
+            StudioSegments(weights, tabs.indexOf(current), Role.Tab, rowHeight, { i ->
+                if (tabs[i] != current) {
+                    haptics.click()
+                    select(tabs[i])
                 }
+            }) { i, ink ->
+                val tab = tabs[i]
+                if (icons) {
+                    StudioIcon(tab.icon, null, Modifier.size(17.dp), ink)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(tab.title, style = style, fontSize = font, lineHeight = (16f * shrink).sp,
+                    color = ink, maxLines = if (wrap) 2 else 1,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }
@@ -279,7 +270,7 @@ private fun ImportNotice(imports: LibraryImports) {
         }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (imports.working) LinearProgressIndicator(Modifier.weight(1f))
+        if (imports.working) StudioProgress(Modifier.weight(1f))
         else Text(notice.orEmpty(), Modifier.weight(1f), fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         IconButton(onClick = { if (imports.working) imports.cancel() else imports.clearNotice() }) {
             StudioIcon(Glyph.Close, if (imports.working) appText(R.string.ui_cancel_import) else appText(R.string.ui_dismiss_message), Modifier.size(19.dp))
@@ -309,27 +300,39 @@ private fun ColumnScope.LocalMusic(
     }
 
     PlaylistTracks(vm, list, play, ::openPlaylist) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AddSource(appText(R.string.ui_files), Glyph.AudioFile) {
+        val gap = if (LocalAppearance.current.expressive) ButtonGroupDefaults.ConnectedSpaceBetween else 8.dp
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            AddSource(appText(R.string.ui_files), Glyph.AudioFile, ButtonJoin.START) {
                 vm.pickDocument { files.launch(arrayOf("audio/*", "application/ogg", "video/webm")) }
             }
-            AddSource(appText(R.string.ui_folder), Glyph.FolderOpen, enabled = !vm.scanning) { vm.pickDocument { folder.launch(null) } }
-            AddSource(appText(R.string.ui_link), Glyph.Link, enabled = !vm.imports.working && !vm.exporting) { linkDialog = true }
+            AddSource(appText(R.string.ui_folder), Glyph.FolderOpen, ButtonJoin.MIDDLE, enabled = !vm.scanning) { vm.pickDocument { folder.launch(null) } }
+            AddSource(appText(R.string.ui_link), Glyph.Link, ButtonJoin.END, enabled = !vm.imports.working && !vm.exporting) { linkDialog = true }
         }
     }
 }
 
 @Composable
-private fun RowScope.AddSource(title: String, icon: Glyph, enabled: Boolean = true, action: () -> Unit) {
+private fun RowScope.AddSource(
+    title: String, icon: Glyph, join: ButtonJoin, enabled: Boolean = true, action: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(colors.primaryContainer)
-            .clickable(enabled = enabled, onClick = action).heightIn(min = 58.dp).padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
-    ) {
-        StudioIcon(icon, null, Modifier.size(22.dp), if (enabled) colors.primary else colors.outline)
-        Spacer(Modifier.height(4.dp))
-        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val style = LocalAppearance.current
+    @Composable fun Content(modifier: Modifier) {
+        Column(modifier.heightIn(min = 58.dp).padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+        ) {
+            StudioIcon(icon, null, Modifier.size(22.dp), if (enabled) colors.primary else colors.outline)
+            Spacer(Modifier.height(4.dp))
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    if (style.liquidGlass || style.expressive) {
+        StudioButton(action, Modifier.weight(1f), enabled, PaddingValues(0.dp), ButtonStyle.TONAL, join) {
+            Content(Modifier.fillMaxWidth())
+        }
+    } else {
+        Content(Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(colors.primaryContainer)
+            .clickable(enabled = enabled, onClick = action))
     }
 }
 
@@ -338,29 +341,31 @@ internal fun LibraryCover(
     vm: StudioViewModel, uri: String, current: Boolean,
     size: androidx.compose.ui.unit.Dp = 46.dp, badge: Boolean = true
 ) {
-    val covers = vm.libraryCovers
     val playingArt = if (current) vm.artwork.bitmap else null
-    val project = if (uri.startsWith(PROJECT_REF)) vm.projects.lookup(uri.substring(PROJECT_REF.length)) else null
-    val cacheKey = project?.artCacheKey ?: uri
-    val image = playingArt ?: when {
-        project != null -> key(cacheKey) {
-            val thumbnail by produceState(covers.cached(cacheKey), cacheKey) {
-                value = covers.load(cacheKey) { vm.projects.thumbnail(project, vm.coverImages) }
-            }
-            thumbnail
-        }
-        uri.startsWith("content:") || uri.startsWith("file:") -> key(uri) {
-            val thumbnail by produceState(covers.cached(uri), uri) { value = covers.load(uri) }
-            thumbnail
-        }
-        else -> covers.cached(uri)
-    }
+    val image = playingArt ?: rememberLibraryArt(vm, uri)
     MusicCover(size, current && badge, vm.playing) {
         if (image != null) {
             Image(remember(image) { image.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             GeneratedCover(uri.ifBlank { vm.source?.name.orEmpty() }, Modifier.fillMaxSize())
         }
+    }
+}
+
+// Both the list and the artwork swipe use the same bounded thumbnail cache.
+// Never open a remote audio stream just to preview its cover.
+@Composable
+internal fun rememberLibraryArt(vm: StudioViewModel, uri: String): android.graphics.Bitmap? {
+    val covers = vm.libraryCovers
+    val project = if (uri.startsWith(PROJECT_REF)) vm.projects.lookup(uri.substring(PROJECT_REF.length)) else null
+    val cacheKey = project?.artCacheKey ?: uri
+    if (project == null && !uri.startsWith("content:") && !uri.startsWith("file:")) return covers.cached(uri)
+    return key(cacheKey) {
+        val thumbnail by produceState(remember { covers.cached(cacheKey) }) {
+            value = if (project == null) covers.load(uri)
+                else covers.load(cacheKey) { vm.projects.thumbnail(project, vm.coverImages) }
+        }
+        thumbnail
     }
 }
 
@@ -398,12 +403,12 @@ internal fun AudioLinkDialog(
     val isPlaylist = remember(text) { playlistLink(text) != null }
     var linked by remember(isPlaylist) { mutableStateOf(false) }
     val valid = remember(text) { isPlaylist || audioLink(text) != null }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_audio_link)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                StudioTextField(
                     value = text,
                     onValueChange = { text = it.trim().take(8193); emptyClipboard = false },
                     placeholder = { Text("https://…/track.mp3") }, label = { Text(appText(R.string.ui_https_link)) },
@@ -442,7 +447,7 @@ internal fun AudioLinkDialog(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (valid && (!isPlaylist || linked)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it.take(160) },
+                    StudioTextField(value = title, onValueChange = { title = it.take(160) },
                         label = { Text(if (isPlaylist) appText(R.string.ui_playlist_name) else appText(R.string.ui_name_in_library)) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         modifier = Modifier.fillMaxWidth())

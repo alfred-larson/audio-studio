@@ -22,7 +22,7 @@ private suspend fun transferErrors(directory: File) {
     val raw = File(directory, "raw.m4a.part")
     var attempts = 0
     var renewals = 0
-    val result = youtubeTransfer(directory, { renewals++ }, 1) {
+    val result = mediaTransfer(directory, { renewals++ }, 1) {
         if (++attempts == 1) { raw.createNewFile(); error(denied) }
         check(!raw.exists())
         "complete"
@@ -31,7 +31,7 @@ private suspend fun transferErrors(directory: File) {
     suspend fun fails(reason: String, expected: Int) {
         var calls = 0
         val failed = runCatching {
-            youtubeTransfer(directory, {}, 1) { calls++; error(reason) }
+            mediaTransfer(directory, {}, 1) { calls++; error(reason) }
         }
         check(failed.isFailure && calls == expected) { "Unexpected requests $calls for $reason" }
     }
@@ -47,7 +47,7 @@ private suspend fun transferErrors(directory: File) {
     check(raw.readText() == "some bytes")
     raw.delete()
     val cancellation = runCatching {
-        youtubeTransfer(directory, { error("unexpected retry") }, 1) { throw CancellationException(denied) }
+        mediaTransfer(directory, { error("unexpected retry") }, 1) { throw CancellationException(denied) }
     }
     check(cancellation.exceptionOrNull() is CancellationException)
 }

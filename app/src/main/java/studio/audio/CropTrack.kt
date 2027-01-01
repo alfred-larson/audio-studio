@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Color
@@ -29,11 +30,14 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
     val current by rememberUpdatedState(total)
     val haptics = rememberPixelHaptics()
     val scheme = MaterialTheme.colorScheme
-    val start = vm.start
-    val end = vm.end
+    val region = vm.selection
+    val start = region.a
+    val end = region.b
+    val inside = region.inside
     val wave = audio.waveform
-    val grips = 9.dp
-    val inset = with(LocalDensity.current) { grips.toPx() }
+    // Grips bracket the exact boundaries even when the two markers coincide.
+    val half = with(LocalDensity.current) { 11.dp.toPx() }
+    val inset = with(LocalDensity.current) { 24.dp.toPx() }
     val shape = with(LocalDensity.current) { 12.dp.toPx() }
     val bars = remember(wave) {
         val n = wave.size / 3
@@ -52,13 +56,14 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
         samples
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().height(62.dp).pointerInput(audio.pcm, inset) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(68.dp).pointerInput(audio.pcm, inset, inside) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val n = current
             val span = size.width - 2 * inset
-            if (span <= 0 || vm.start >= vm.end || vm.end > n || vm.busy) return@awaitEachGesture
-            val action = CropGesture(CutRange(vm.start, vm.end), n, down.position.x - inset, span, 18.dp.toPx())
+            val selected = vm.selection
+            if (span <= 0 || selected.frames != n || selected.inside != inside || vm.busy) return@awaitEachGesture
+            val action = CropGesture(selected.range, n, down.position.x - inset, span, 26.dp.toPx(), inside)
             var moving = false
             try {
                 while (true) {
@@ -76,7 +81,8 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
                             StrokeDirection.WAIT -> {
                                 if (move.pressed) continue
                                 move.consume()
-                                if (action.inSelection) vm.seek(action.frame(action.initial))
+                                if (action.onGrip(inset)) break
+                                if (inside || action.inSelection) vm.seekDisplay(action.frame(action.initial))
                                 else {
                                     val next = action.outsideTap()
                                     if (next != action.selection) {
@@ -108,35 +114,36 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
             val h = size.height * .76f
             val y = (size.height - h) / 2f
             drawRoundRect(scheme.surfaceVariant, Offset(0f, y), Size(size.width, h), CornerRadius(shape))
-            drawRect(scheme.primary.copy(.14f), Offset(left, y), Size(right - left, h))
+            drawRect((if (inside) scheme.error else scheme.primary).copy(.14f),
+                Offset(left, y), Size(right - left, h))
             val lane = span / bars.size.coerceAtLeast(1)
             for (i in bars.indices) {
                 val at = inset + lane * (i + .5f)
                 val half = max(1f, h * bars[i] * .38f)
-                val ink = if (at in left..right) scheme.primary else scheme.onSurfaceVariant.copy(.33f)
+                val ink = if ((at >= left && at < right) != inside) scheme.primary
+                    else scheme.onSurfaceVariant.copy(.33f)
                 drawLine(ink, Offset(at, center.y - half), Offset(at, center.y + half), lane * .7f,
                     cap = StrokeCap.Round)
             }
-            drawGrip(left, inset, h, scheme.primary, scheme.onPrimary)
-            drawGrip(right, inset, h, scheme.primary, scheme.onPrimary)
+            drawTrimGrip(left - inset / 2, half, h + 4.dp.toPx(), true, scheme.primary, scheme.onPrimary)
+            drawTrimGrip(right + inset / 2, half, h + 4.dp.toPx(), false, scheme.primary, scheme.onPrimary)
         }
         for (isLeft in listOf(true, false)) {
-            val minLength = minOf(MIN_CUT_FRAMES, total)
-            val lo = if (isLeft) 0L else start + minLength
-            val hi = if (isLeft) end - minLength else total
+            val lo = region.range.at(isLeft, 0, total, inside).edge(isLeft)
+            val hi = region.range.at(isLeft, total, total, inside).edge(isLeft)
             val frame = if (isLeft) start else end
-            val offset = x(frame)
+            val offset = if (isLeft) left - inset else right + inset
             fun update(next: Long): Boolean {
                 val value = next.coerceIn(lo, hi)
                 if (value == frame) return false
-                if (isLeft) vm.trim(value, vm.end) else vm.trim(vm.start, value)
+                if (isLeft) vm.trim(value, vm.selection.b) else vm.trim(vm.selection.a, value)
                 vm.finishEdit()
                 return true
             }
             // TalkBack and keyboards can operate either end without dragging.
             Box(Modifier.offset {
-                IntOffset((offset - 22.dp.toPx()).roundToInt().coerceIn(0, (constraints.maxWidth - 44.dp.roundToPx()).coerceAtLeast(0)), 0)
-            }.width(44.dp).fillMaxHeight().semantics {
+                IntOffset((offset - 24.dp.toPx()).roundToInt().coerceIn(0, (constraints.maxWidth - 48.dp.roundToPx()).coerceAtLeast(0)), 0)
+            }.width(48.dp).fillMaxHeight().semantics {
                 contentDescription = if (isLeft) appText(R.string.ui_trim_start) else appText(R.string.ui_trim_end)
                 stateDescription = formatTime(frame)
                 progressBarRangeInfo = ProgressBarRangeInfo(frame.toFloat(), lo.toFloat()..hi.toFloat())
@@ -151,20 +158,40 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
             }.focusable())
         }
     }
-    Text(
-        if (start == 0L && end == total) appText(R.string.ui_drag_the_waveform_edges_to_select_a)
-        else appText(R.string.ui_drag_the_middle_to_move_the_selection),
-        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant
-    )
+    val small = MaterialTheme.typography.bodySmall
+    if (inside && start != end) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            @Composable fun RowScope.Time(label: String, frames: Long, alignment: Alignment.Horizontal) {
+                Column(Modifier.weight(1f), horizontalAlignment = alignment) {
+                    Text(label, style = small, color = scheme.onSurfaceVariant)
+                    Text(formatTime(frames), style = small, fontFamily = LocalNumericFont.current)
+                }
+            }
+            Time(appText(R.string.ui_cut_removed), region.cutFrames, Alignment.Start)
+            Time(appText(R.string.ui_cut_kept), region.duration, Alignment.End)
+        }
+    } else {
+        Text(
+            when {
+                inside -> appText(R.string.ui_remove_inside_help)
+                start == 0L && end == total -> appText(R.string.ui_drag_the_waveform_edges_to_select_a)
+                else -> appText(R.string.ui_drag_the_middle_to_move_the_selection)
+            },
+            minLines = 2, style = small, color = scheme.onSurfaceVariant
+        )
+    }
     Spacer(Modifier.height(6.dp))
 }
 
-private fun DrawScope.drawGrip(x: Float, half: Float, h: Float, fill: Color, mark: Color) {
-    val y = (size.height - h) / 2f - 2.dp.toPx()
-    drawRoundRect(fill, Offset(x - half, y), Size(2 * half, size.height - 2 * y),
-        CornerRadius(half * .73f))
-    for (delta in listOf(-.24f, .24f)) {
-        drawLine(mark, Offset(x + half * delta, center.y - h * .17f),
-            Offset(x + half * delta, center.y + h * .17f), 1.6.dp.toPx(), cap = StrokeCap.Round)
-    }
+internal fun DrawScope.drawTrimGrip(x: Float, half: Float, h: Float, left: Boolean, fill: Color, mark: Color) {
+    val y = center.y - h * .5f
+    val out = if (left) -1f else 1f
+    drawRoundRect(fill, Offset(x - half, y), Size(2 * half, h), CornerRadius(half * .88f))
+    drawRoundRect(fill, Offset(if (left) x - half * .25f else x - half, y),
+        Size(half * 1.25f, h), CornerRadius(half * .25f))
+    val tip = Offset(x + half * .27f * out, center.y)
+    val back = x - half * .26f * out
+    val stroke = minOf(half * .24f, 2.2.dp.toPx())
+    drawLine(mark, Offset(back, center.y - half * .59f), tip, stroke, StrokeCap.Round)
+    drawLine(mark, tip, Offset(back, center.y + half * .59f), stroke, StrokeCap.Round)
 }

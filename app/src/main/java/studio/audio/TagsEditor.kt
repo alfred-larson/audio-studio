@@ -99,7 +99,7 @@ private fun TagsDialog(vm: StudioViewModel, supportsArt: Boolean, close: () -> U
         image = tags.coverKey
     }
 
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_tags_editor_track_info)) },
         text = {
@@ -149,7 +149,7 @@ private fun TagInput(
     keyboard: KeyboardType = KeyboardType.Text,
     onValue: (String) -> Unit
 ) {
-    OutlinedTextField(
+    StudioTextField(
         value, { onValue(it.take(limit).trimEnd { c -> c.isHighSurrogate() }) },
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         modifier = modifier.fillMaxWidth(),

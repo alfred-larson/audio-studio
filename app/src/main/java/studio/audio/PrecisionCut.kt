@@ -14,8 +14,16 @@ internal data class CutRange(val start: Long, val end: Long) {
     val length get() = end - start
     fun edge(left: Boolean) = if (left) start else end
 
-    fun at(left: Boolean, value: Long, total: Long): CutRange {
-        val min = minOf(MIN_CUT_FRAMES, total)
+    fun at(left: Boolean, value: Long, total: Long, inside: Boolean = false): CutRange {
+        if (inside) {
+            // Handles may meet, but the result must still have audio. Permit
+            // an existing very short remainder from a normal trim to grow.
+            val limit = total - minOf(MIN_CUT_FRAMES, total - length)
+            return if (left) copy(start = value.coerceIn(maxOf(0L, end - limit), end))
+                else copy(end = value.coerceIn(start, minOf(total, start + limit)))
+        }
+        // A saved edit can predate today's minimum handle spacing.
+        val min = minOf(MIN_CUT_FRAMES, total, length)
         return if (left) copy(start = value.coerceIn(0, end - min))
             else copy(end = value.coerceIn(start + min, total))
     }
@@ -80,27 +88,28 @@ internal class PrecisionCut(path: File, private val frames: Long) : Closeable {
 
     fun adjust(
         range: CutRange, action: EdgeAction, threshold: Int = -48, paddingMs: Int = 16,
-        checkActive: () -> Unit = {}
+        inside: Boolean = false, checkActive: () -> Unit = {}
     ): CutRange? {
-        require(range.start >= 0 && range.end <= frames && range.length >= minOf(MIN_CUT_FRAMES, frames))
+        require(range.start >= 0 && range.end <= frames)
+        require(if (inside) range.length in 0 until frames else range.length >= minOf(MIN_CUT_FRAMES, frames))
         checkActive()
         return when (action) {
-            EdgeAction.TRIM -> trim(range, threshold, paddingMs, checkActive)
-            EdgeAction.QUIET -> quiet(range)
-            EdgeAction.JOIN -> join(range, checkActive)
+            EdgeAction.TRIM -> trim(range, threshold, paddingMs, inside, checkActive)
+            EdgeAction.QUIET -> quiet(range, inside)
+            EdgeAction.JOIN -> join(range, inside, checkActive)
         }
     }
 
-    private fun trim(range: CutRange, db: Int, paddingMs: Int, checkActive: () -> Unit): CutRange? {
+    private fun trim(range: CutRange, db: Int, paddingMs: Int, inside: Boolean, checkActive: () -> Unit): CutRange? {
         require(db in -90..-6 && paddingMs in 0..500)
         val threshold = 10.0.pow(db / 20.0).toFloat()
         val samples = FloatArray(chunk * 2)
-        fun edge(left: Boolean): Long? {
+        fun edge(span: CutRange, left: Boolean): Long? {
             var progress = 0L
-            while (progress < range.length) {
+            while (progress < span.length) {
                 checkActive()
-                val count = minOf(chunk.toLong(), range.length - progress).toInt()
-                val start = if (left) range.start + progress else range.end - progress - count
+                val count = minOf(chunk.toLong(), span.length - progress).toInt()
+                val start = if (left) span.start + progress else span.end - progress - count
                 read(start, count, samples)
                 for (i in 0 until count) {
                     val pos = if (left) i else count - 1 - i
@@ -112,8 +121,18 @@ internal class PrecisionCut(path: File, private val frames: Long) : Closeable {
             return null
         }
         val pad = SAMPLE_RATE * paddingMs / 1000
-        val first = edge(true) ?: return null
-        val last = edge(false) ?: return null
+        if (inside) {
+            // Scan *away* from the cut. Never bring back deleted samples or
+            // trim the outer ends of the recording in this mode.
+            val before = edge(CutRange(0, range.start), false)
+            val after = edge(CutRange(range.end, frames), true)
+            if (before == null && after == null) return null
+            val a = before?.let { minOf(range.start, it + 1 + pad) } ?: 0L
+            val b = after?.let { maxOf(range.end, it - pad) } ?: frames
+            return if (frames - (b - a) >= MIN_CUT_FRAMES) CutRange(a, b) else range
+        }
+        val first = edge(range, true) ?: return null
+        val last = edge(range, false) ?: return null
         val length = (last + 1 - first + 2 * pad).coerceIn(minOf(MIN_CUT_FRAMES, range.length), range.length)
         val start = (first - (length - (last + 1 - first)) / 2).coerceIn(range.start, range.end - length)
         // If only one side has silence do not transfer the unused pad to the
@@ -123,17 +142,21 @@ internal class PrecisionCut(path: File, private val frames: Long) : Closeable {
         return if (b - a >= MIN_CUT_FRAMES) CutRange(a, b) else CutRange(start, start + length)
     }
 
-    private fun quiet(range: CutRange): CutRange {
-        val limit = minOf((range.length - MIN_CUT_FRAMES) / 2, SAMPLE_RATE / 200L).toInt()
-        if (limit <= 0) return range
-        val span = limit + 1
-        val sound = FloatArray(2 * span)
-        fun choice(left: Boolean): Int {
-            read(if (left) range.start else range.end - span, span, sound)
+    private fun quiet(range: CutRange, inside: Boolean): CutRange {
+        val retained = if (inside) frames - range.length else range.length
+        val search = minOf((retained - MIN_CUT_FRAMES) / 2, SAMPLE_RATE / 200L)
+        if (search <= 0) return range
+        val sound = FloatArray(2 * (search.toInt() + 1))
+        fun choice(origin: Long, forward: Boolean): Int {
+            val available = if (forward) frames - origin else origin
+            if (available < 2) return 0
+            val limit = minOf(search, available - 1).toInt()
+            val span = limit + 1
+            read(if (forward) origin else origin - span, span, sound)
             var best = Double.POSITIVE_INFINITY
             var offset = 0
             for (shift in 0..limit) {
-                val pos = 2 * if (left) shift else limit - shift
+                val pos = 2 * if (forward) shift else limit - shift
                 val peak = max(abs(sound[pos]), abs(sound[pos + 1])).toDouble()
                 val cost = peak * peak + 1e-8 * shift / limit
                 if (cost < best) {
@@ -143,20 +166,23 @@ internal class PrecisionCut(path: File, private val frames: Long) : Closeable {
             }
             return offset
         }
-        return CutRange(range.start + choice(true), range.end - choice(false))
+        return if (inside) CutRange(range.start - choice(range.start, false), range.end + choice(range.end, true))
+            else CutRange(range.start + choice(range.start, true), range.end - choice(range.end, false))
     }
 
     /** Compare the value and first difference across a prospective loop seam
      * on both channels. A pure zero crossing on one channel can still click
      * on the other. Search at most three ms inward at either edge. */
-    private fun join(range: CutRange, checkActive: () -> Unit): CutRange {
-        val limit = minOf((range.length - MIN_CUT_FRAMES) / 2, SAMPLE_RATE * 3 / 1000L).toInt()
+    private fun join(range: CutRange, inside: Boolean, checkActive: () -> Unit): CutRange {
+        val available = if (inside) minOf(range.start - 2, frames - range.end - 2,
+            (frames - range.length - MIN_CUT_FRAMES) / 2) else (range.length - MIN_CUT_FRAMES) / 2
+        val limit = minOf(available, SAMPLE_RATE * 3 / 1000L).toInt()
         if (limit <= 0) return range
         val size = limit + 2
         val left = FloatArray(2 * size)
         val right = FloatArray(2 * size)
-        read(range.start, size, left)
-        read(range.end - size, size, right)
+        read(if (inside) range.end else range.start, size, left)
+        read((if (inside) range.start else range.end) - size, size, right)
         var best = Double.POSITIVE_INFINITY
         var a = 0
         var b = 0
@@ -179,6 +205,7 @@ internal class PrecisionCut(path: File, private val frames: Long) : Closeable {
                 }
             }
         }
-        return CutRange(range.start + a, range.end - b)
+        return if (inside) CutRange(range.start - b, range.end + a)
+            else CutRange(range.start + a, range.end - b)
     }
 }

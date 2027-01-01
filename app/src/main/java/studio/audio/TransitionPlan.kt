@@ -25,7 +25,7 @@ internal class TransitionPlan private constructor(
             current: EngineConfig, nextFrames: Long, mode: TrackTransition, seconds: Int
         ): TransitionPlan? {
             if (mode == TrackTransition.NORMAL || current.loop || current.growing || current.start != 0L ||
-                current.end < 1 || nextFrames < 1) return null
+                current.cutFrames != 0L || current.end < 1 || nextFrames < 1) return null
             // Long tails need their real end, which the input cursor cannot
             // report. The regular playlist path preserves those in full.
             if (mode == TrackTransition.GAPLESS && current.tailFrames > 0) return null

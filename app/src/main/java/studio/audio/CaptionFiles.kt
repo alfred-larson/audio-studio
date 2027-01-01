@@ -40,7 +40,7 @@ internal class CaptionFiles(private val context: Context, private val scope: Cor
                 val content = withContext(Dispatchers.Default) {
                     if (format == CaptionFormat.TXT) text.lines.joinToString("\n") { it.text }.trim()
                     else {
-                        val timed = text.rendered(edit.start, edit.end, params, correction)
+                        val timed = text.rendered(edit.start, edit.end, params, correction, edit.cutAt, edit.cutFrames)
                         if (format == CaptionFormat.LRC) timed.toLrc() else timed.toSrt()
                     }
                 }
@@ -98,7 +98,7 @@ internal fun CaptionExportButton(vm: StudioViewModel, text: TimedText, correctio
         IconButton(onClick = { menu = true }, enabled = !vm.captions.busy && !vm.busy) {
             StudioIcon(Glyph.Download, appText(R.string.ui_save_lyrics))
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        StudioMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (text.synced) {
                 val reversed = !vm.bypass && vm.params[Param.REVERSE] > .5
                 Text(

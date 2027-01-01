@@ -21,7 +21,9 @@ object NativeAudio {
         loop: Boolean,
         tail: Long,
         immediate: Boolean,
-        growing: Boolean
+        growing: Boolean,
+        cutAt: Long,
+        cutFrames: Long
     )
 
     external fun seek(handle: Long, position: Long)
@@ -62,7 +64,11 @@ data class EngineConfig(
     val end: Long,
     val loop: Boolean = false,
     val keepTail: Boolean = true,
-    val growing: Boolean = false
+    val growing: Boolean = false,
+    // Positions, fades and speed automation use the joined timeline. Only
+    // the PCM reader skips these original source frames.
+    val cutAt: Long = 0L,
+    val cutFrames: Long = 0L
 ) {
     val tailFrames: Long
         get() = if (keepTail) effectTail(params) else 0L
@@ -79,7 +85,9 @@ data class EngineConfig(
             loop,
             tailFrames,
             immediate,
-            growing
+            growing,
+            cutAt,
+            cutFrames
         )
     }
 }

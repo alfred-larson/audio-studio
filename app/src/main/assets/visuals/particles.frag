@@ -2,31 +2,37 @@
 precision highp float;
 uniform vec3 uColor;
 uniform highp int uStyle;
-in vec3 sprite;
+uniform sampler2D uSnow;
+in vec2 uv;
+flat in vec3 sprite;
 flat in highp int starRows;
+flat in highp vec4 crystal;
 out vec4 outColor;
 
 void main() {
-    vec2 delta = (gl_PointCoord - .5) * sprite.z;
+    vec2 delta = (uv - .5) * sprite.z;
     float r = max(.01, abs(sprite.x));
     vec2 q = delta / r;
     vec2 p = abs(q);
     float d = length(p);
     float alpha;
     if (uStyle == 0) { // Snow
-        float edge = d * r - r;
         if (sprite.x < 0.) {
-            vec2 arm = abs(delta);
-            float ray = min(arm.y, abs(.8660254 * arm.x - .5 * arm.y));
-            edge = max(length(delta) - 1.8 * r, ray - .55);
+            vec2 local = mat2(crystal.x, -crystal.y, crystal.y, crystal.x) * q;
+            // Radius 56 in a 128px cell. Reject corners outside the rotated disc.
+            vec2 atlas = (crystal.zw + .5 + local * .4375) * vec2(.25, .5);
+            float mask = texture(uSnow, atlas).a;
+            alpha = mask * 1.35 * (1. - smoothstep(.98, 1.11, d));
+        } else {
+            alpha = (1. - smoothstep(-.7, .7, (d - .84) * r)) *
+                (1. - .44 * smoothstep(.15, 1., d));
         }
-        alpha = 1. - smoothstep(-.5, .5, edge);
     } else if (uStyle == 1) { // Starlight
         float ray = sqrt(p.x) + sqrt(p.y);
         float flare = 1. - smoothstep(.91, 1.03, ray);
         alpha = max(flare, .42 * exp(-6.5 * d * d));
     } else if (uStyle == 2) {
-        ivec2 cell = abs(ivec2(floor(gl_PointCoord * 9.)) - ivec2(4));
+        ivec2 cell = abs(ivec2(floor(uv * 9.)) - ivec2(4));
         int span = (starRows >> (cell.y * 3)) & 7;
         alpha = cell.x < span ? 1. : 0.;
     } else if (uStyle == 3) { // Fireflies

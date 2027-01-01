@@ -52,17 +52,12 @@ class PixelHaptics(
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
 
-    private val lightTicks = if (rich && Build.VERSION.SDK_INT >= 31) {
-        Array(8) { index ->
-            VibrationEffect.startComposition()
-                .addPrimitive(
-                    VibrationEffect.Composition.PRIMITIVE_TICK,
-                    (0.65f + index * 0.05f).coerceAtMost(1f)
-                )
-                .compose()
-        }
+    private val frequentTickEffect = if (rich && Build.VERSION.SDK_INT in 31..33) {
+        VibrationEffect.startComposition()
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.75f)
+            .compose()
     } else {
-        emptyArray()
+        null
     }
 
     private val middleEffects = if (rich && Build.VERSION.SDK_INT >= 31) {
@@ -162,21 +157,9 @@ class PixelHaptics(
         }
 
         emit(
-            lightTicks.getOrNull(2),
+            frequentTickEffect,
             HapticFeedbackConstants.CLOCK_TICK
         )
-    }
-
-    fun tick(strength: Float = 0.3f) {
-        val index = (strength.coerceIn(0f, 1f) * 7).toInt()
-
-        val fallback = if (Build.VERSION.SDK_INT >= 34) {
-            HapticFeedbackConstants.SEGMENT_TICK
-        } else {
-            HapticFeedbackConstants.CLOCK_TICK
-        }
-
-        emit(lightTicks.getOrNull(index), fallback)
     }
 
     fun middle(strength: Float = 0.5f) {

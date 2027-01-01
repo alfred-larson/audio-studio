@@ -153,7 +153,7 @@ internal fun TrackFileRemovalDialog(vm: StudioViewModel) {
                 catch (failure: Exception) { step.answer.completeExceptionally(failure) }
             }
         }
-        is RemovalStep.Error -> AlertDialog(
+        is RemovalStep.Error -> StudioDialog(
             onDismissRequest = owner::dismissError,
             title = { Text(appText(R.string.ui_couldnt_delete_the_file)) },
             text = { Text(step.message + appText(R.string.ui_the_track_is_still_in_your_library), Modifier.verticalScroll(rememberScrollState())) },
@@ -162,9 +162,9 @@ internal fun TrackFileRemovalDialog(vm: StudioViewModel) {
         RemovalStep.Working -> {
             var show by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { delay(400); show = true }
-            if (show) AlertDialog(
+            if (show) StudioDialog(
                 onDismissRequest = {},
-                text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+                text = { StudioProgress(Modifier.fillMaxWidth()) },
                 confirmButton = {}
             )
         }
@@ -175,7 +175,7 @@ internal fun TrackFileRemovalDialog(vm: StudioViewModel) {
             val scheme = MaterialTheme.colorScheme
             val tint = if (grant) scheme.primary else scheme.error
             fun cancel() { step.answer.complete(false) }
-            AlertDialog(
+            StudioDialog(
                 onDismissRequest = ::cancel,
                 title = { Text(if (grant) appText(R.string.ui_allow_access) else appText(R.string.ui_delete_from_this_device)) },
                 text = {

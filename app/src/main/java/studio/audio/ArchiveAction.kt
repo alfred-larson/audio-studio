@@ -14,13 +14,14 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun ArchiveAction(vm: StudioViewModel, save: () -> Unit) {
-    val cues = vm.cues
+    val region = vm.selection
+    val cues = remember(vm.cues, region) { vm.cues.retained(region.cutAt, region.cutFrames) }
     val inSelection = cues.entries.any { it.frame > vm.start && it.frame < vm.end }
     var preview by remember(vm.source?.pcm) { mutableStateOf(false) }
     Spacer(Modifier.height(8.dp))
-    OutlinedButton(
+    StudioButton(style = ButtonStyle.OUTLINE,
         onClick = { preview = true }, enabled = inSelection && !vm.busy,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = studioButtonShape
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     ) {
         StudioIcon(Glyph.Bookmark, null, Modifier.size(19.dp))
         Spacer(Modifier.width(8.dp))
@@ -35,7 +36,7 @@ internal fun ArchiveAction(vm: StudioViewModel, save: () -> Unit) {
     }
     val tooLarge = pieces.any { !it.fitsRiff }
     val size = Formatter.formatShortFileSize(LocalContext.current, config.outputFrames * 8L)
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = { preview = false },
         title = { Text(appText(R.string.ui_split_clips_at_markers)) },
         text = {

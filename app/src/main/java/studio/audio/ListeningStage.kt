@@ -1,26 +1,16 @@
 package studio.audio
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -30,7 +20,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
 
 internal enum class ListeningPage(private val caption: StudioLabel, val icon: Glyph) {
     COVER(StudioLabel("Обложка", "Artwork", "Обкладинка"), Glyph.Album), WORDS(StudioLabel("Текст", "Lyrics", "Текст"), Glyph.Lyrics), QUEUE(StudioLabel("Очередь", "Queue", "Черга"), Glyph.QueueMusic);
@@ -54,9 +43,10 @@ internal fun ListeningStage(
     val scheme = MaterialTheme.colorScheme
     val haptics = rememberPixelHaptics()
     Column(Modifier.fillMaxSize().padding(top = 6.dp)) {
+        if (page != ListeningPage.COVER) StreamProgress(vm)
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             when (page) {
-                ListeningPage.COVER -> ListeningCover(vm) {
+                ListeningPage.COVER -> ListeningCover(vm, onChange = { show(ListeningPage.COVER) }) {
                     if (ListeningPage.QUEUE in pages) show(ListeningPage.QUEUE) else library()
                 }
                 ListeningPage.WORDS -> lyrics()
@@ -67,35 +57,25 @@ internal fun ListeningStage(
             val width = maxWidth.value / LocalDensity.current.fontScale
             val icons = width >= 328f
             val iconsOnly = width < 209f
-            Row(
-                Modifier.fillMaxWidth().clip(CircleShape)
-                    .background(scheme.surfaceVariant.copy(.72f)).selectableGroup().padding(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                for (choice in pages) {
-                    val active = page == choice
-                    val ink = if (active) scheme.onPrimary else scheme.onSurfaceVariant
-                    Row(
-                        Modifier.weight(1f).clip(CircleShape)
-                            .then(if (active) Modifier.background(scheme.primary) else Modifier)
-                            .selectable(active, role = Role.Tab) {
-                                if (!active || preferred == null) {
-                                    haptics.click()
-                                    show(choice)
-                                }
-                            }.heightIn(min = 40.dp).padding(vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        if (icons || iconsOnly) {
-                            StudioIcon(choice.icon, choice.title.takeIf { iconsOnly }, Modifier.size(19.dp), ink)
-                            if (!iconsOnly) Spacer(Modifier.width(6.dp))
-                        }
-                        if (!iconsOnly) {
-                            Text(choice.title, color = ink, fontWeight = FontWeight.SemiBold,
-                                fontSize = if (width < 255f) 12.sp else 13.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+            val glass = LocalAppearance.current.liquidGlass
+            Box(Modifier.fillMaxWidth().clip(CircleShape)
+                .background(scheme.surfaceVariant.copy(if (glass) .35f else .72f))
+                .selectableGroup().padding(3.dp)) {
+                StudioSegments(List(pages.size) { 1f }, pages.indexOf(page), Role.Tab, 40.dp, { i ->
+                    if (pages[i] != page || preferred == null) {
+                        haptics.click()
+                        show(pages[i])
+                    }
+                }) { i, ink ->
+                    val choice = pages[i]
+                    if (icons || iconsOnly) {
+                        StudioIcon(choice.icon, choice.title.takeIf { iconsOnly }, Modifier.size(19.dp), ink)
+                        if (!iconsOnly) Spacer(Modifier.width(6.dp))
+                    }
+                    if (!iconsOnly) {
+                        Text(choice.title, color = ink, fontWeight = FontWeight.SemiBold,
+                            fontSize = if (width < 255f) 12.sp else 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -104,64 +84,28 @@ internal fun ListeningStage(
 }
 
 @Composable
-private fun ListeningCover(vm: StudioViewModel, queue: () -> Unit) {
-    val image = vm.artwork.bitmap
+private fun ListeningCover(vm: StudioViewModel, onChange: () -> Unit, queue: () -> Unit) {
     val seed = vm.currentTrackUri ?: vm.source?.name.orEmpty()
     val scheme = MaterialTheme.colorScheme
-    val simple = LocalVisualMode.current.simple
-    val haptics = rememberPixelHaptics()
     val track = vm.currentTrack
     val songs = vm.lineup
     val wrap = vm.repeatMode == RepeatMode.PLAYLIST
     val following = remember(songs, vm.currentTrackUri, wrap) { songs.adjacent(vm.currentTrackUri, true, wrap) }
-    val shape = RoundedCornerShape(8)
-    val motion = LocalAppearance.current.duration(200)
+    val previous = remember(songs, vm.currentTrackUri, wrap) { songs.adjacent(vm.currentTrackUri, false, wrap) }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 6.dp)) {
         val footer = maxHeight >= 264.dp && (songs.isNotEmpty() || track != null)
+        val loading by remember(vm) { derivedStateOf { vm.loadProgress != null } }
         val cap = if (footer) maxHeight - 60.dp else maxHeight
         val edge = minOf(cap, maxWidth, 482.dp).coerceAtLeast(1.dp)
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            var displacement by remember(seed, vm.busy) { mutableFloatStateOf(0f) }
-            val offset by animateFloatAsState(
-                displacement, tween(if (simple || displacement != 0f) 0 else motion),
-                label = appText(R.string.ui_artwork_position)
-            )
-            val cover = Modifier.size(edge).graphicsLayer {
-                translationX = offset * size.width
-                if (!simple) {
-                    rotationZ = offset * 8f
-                    alpha = 1f - abs(offset) * .68f
-                }
-            }.then(if (simple || edge < 82.dp) Modifier else Modifier.shadow(9.dp, shape))
-                .clip(shape).background(scheme.surfaceVariant)
-                .pointerInput(seed, vm.busy, following?.uri, songs.isNotEmpty()) {
-                    if (vm.busy || songs.isEmpty()) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragCancel = { displacement = 0f },
-                        onDragEnd = {
-                            val x = displacement
-                            displacement = 0f
-                            if (x <= -.18f && following != null) {
-                                haptics.click()
-                                vm.nextTrack()
-                            } else if (x >= .18f) {
-                                haptics.click()
-                                vm.previousTrack()
-                            }
-                        }
-                    ) { event, delta ->
-                        event.consume()
-                        displacement = (displacement + delta / size.width.coerceAtLeast(1)).coerceIn(-.46f, .46f)
-                    }
-                }.border(1.dp, scheme.onSurface.copy(.09f), shape)
-            if (image != null) {
-                Image(remember(image) { image.asImageBitmap() }, appText(R.string.ui_track_artwork), cover, contentScale = ContentScale.Crop)
-            } else {
-                GeneratedCover(seed, cover)
-            }
+            ArtworkSwipe(vm, edge, seed, previous?.uri, following?.uri, onChange)
             if (footer) {
                 Spacer(Modifier.height(10.dp))
-                Row(Modifier.widthIn(max = 482.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                // Reuse the footer so a load starting/finishing cannot resize
+                // the sleeve just as the swipe reaches its target.
+                val row = Modifier.widthIn(max = 482.dp).fillMaxWidth().heightIn(min = 48.dp)
+                if (loading) Box(row) { StreamProgress(vm) }
+                else Row(row, verticalAlignment = Alignment.CenterVertically) {
                     val next = following.takeIf { wrap && it?.uri != vm.currentTrackUri }
                     val label = when {
                         next != null -> appText(R.string.ui_listening_stage_up_next)
@@ -189,6 +133,12 @@ private fun ListeningCover(vm: StudioViewModel, queue: () -> Unit) {
                 }
             }
         }
+        if (!footer && loading) {
+            Surface(modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 482.dp),
+                shape = MaterialTheme.shapes.medium, color = scheme.surface.copy(alpha = .94f)) {
+                StreamProgress(vm)
+            }
+        }
     }
 }
 
@@ -202,6 +152,10 @@ private fun ListeningQueue(vm: StudioViewModel, library: () -> Unit) {
     if (songs.isEmpty()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            if (LocalAppearance.current.expressive) {
+                MaterialEmblem(Glyph.QueueMusic)
+                Spacer(Modifier.height(16.dp))
+            }
             Text(appText(R.string.ui_queue_is_empty), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = library) { Text(appText(R.string.ui_choose_music)) }
         }
@@ -226,15 +180,21 @@ private fun ListeningQueue(vm: StudioViewModel, library: () -> Unit) {
             IconButton(onClick = library) { StudioIcon(Glyph.Library, appText(R.string.ui_open_library)) }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().clipToBounds(), state = list) {
-            items(songs, key = { it.uri }) { song ->
+            itemsIndexed(songs, key = { _, song -> song.uri }) { position, song ->
                 val playing = active == song.uri
+                val canPlay = !vm.exporting && !vm.restoring
+                val play = {
+                    if (playing) vm.togglePlay() else vm.playTrack(vm.music.choose(song, UP_NEXT))
+                }
+                if (LocalAppearance.current.expressive) {
+                    MaterialSong(vm, song, position, songs.size, playing, canPlay, play)
+                    return@itemsIndexed
+                }
                 Row(
                     Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                        .then(if (playing) Modifier.background(scheme.primaryContainer.copy(.8f)) else Modifier)
+                        .then(if (playing) Modifier.studioFill(scheme.primaryContainer.copy(.8f)) else Modifier)
                         .semantics { selected = playing }
-                        .clickable(enabled = !vm.exporting && !vm.restoring) {
-                            if (playing) vm.togglePlay() else vm.playTrack(vm.music.choose(song, UP_NEXT))
-                        }.padding(horizontal = 7.dp, vertical = 7.dp),
+                        .clickable(enabled = canPlay, onClick = play).padding(horizontal = 7.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LibraryCover(vm, song.uri, playing)
@@ -262,7 +222,8 @@ internal fun EmptyLyrics(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
-        StudioIcon(Glyph.Lyrics, null, Modifier.size(32.dp), colors.primary)
+        if (LocalAppearance.current.expressive) MaterialEmblem(Glyph.Lyrics)
+        else StudioIcon(Glyph.Lyrics, null, Modifier.size(32.dp), colors.primary)
         Spacer(Modifier.height(10.dp))
         Text(when {
             streaming -> appText(R.string.ui_lyrics_will_appear_when_the_track_loads)
@@ -271,7 +232,7 @@ internal fun EmptyLyrics(
         }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
             textAlign = TextAlign.Center)
         Spacer(Modifier.height(10.dp))
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(.56f))
+        if (busy) StudioProgress(Modifier.fillMaxWidth(.56f))
         if (!streaming) {
             if (!busy) {
                 StudioButton(onClick = search) {

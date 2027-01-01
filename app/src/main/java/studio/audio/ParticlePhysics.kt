@@ -8,7 +8,7 @@ enum class ParticleStyle(
     internal val code: Int, private val caption: StudioLabel, internal val population: Int,
     private val light: Int, private val dark: Int
 ) {
-    SNOW(0, StudioLabel("Снег", "Snow", "Сніг"), 38, 0x506689, 0xffffff),
+    SNOW(0, StudioLabel("Снег", "Snow", "Сніг"), 38, 0x302353, 0xffffff),
     STARS(1, StudioLabel("Звёзды", "Stars", "Зорі"), 28, 0x59449d, 0xffffff),
     PIXELS(2, StudioLabel("Пиксельные звёзды", "Pixel stars", "Піксельні зорі"), 10, 0xffffff, 0xffffff),
     FIREFLIES(3, StudioLabel("Светлячки", "Fireflies", "Світлячки"), 26, 0x568411, 0xd7ff85),
@@ -16,7 +16,13 @@ enum class ParticleStyle(
     COMETS(5, StudioLabel("Кометы", "Comets", "Комети"), 10, 0x5e4abb, 0xc4e4ff);
 
     val title get() = caption.text
-    internal fun rgb(isDark: Boolean) = if (isDark) dark else light
+    internal fun rgb(palette: Palette): Int {
+        if (palette.dark) return dark
+        if (this != SNOW) return light
+        // A darker shade of the selected accent stays visible through the
+        // day palette's pale overlay. Mix in some ink even with a white accent.
+        return ((palette.accent and 0xfcfcfc) ushr 2) + ((light and 0xfcfcfc) ushr 2)
+    }
     internal val followsGravity get() = this == SNOW || this == BUBBLES
 }
 
@@ -34,6 +40,14 @@ internal object PixelStar {
     fun row(frame: Int, y: Int) = (frames[frame] ushr (3 * abs(y))) and 7
 }
 
+internal enum class SnowPlane(
+    val size: Float, val brightness: Float, val fall: Float, val tilt: Float, val scroll: Float
+) {
+    FAR(4.1f, .51f, 14f, 3f, .018f),
+    MIDDLE(6.1f, .76f, 25f, 15f, .087f),
+    NEAR(8.5f, .92f, 40f, 41f, .235f)
+}
+
 internal class BackgroundParticle(random: Random, index: Int) {
     var x = random.nextFloat()
     var y = random.nextFloat()
@@ -45,7 +59,15 @@ internal class BackgroundParticle(random: Random, index: Int) {
     var sway = random.nextFloat() * 6.283185f
     var radius = .65f + depth * 1.35f
     var alpha = .31f + depth * .55f
-    val crystal = index % 6 == 0
+    // Interleave flakes and smaller ice grains. Every 12 sprites include
+    // one detailed flake at each depth, even at low particle densities.
+    val crystal = if (index % 4 == 0) index / 4 % SnowCrystals.COUNT else -1
+    val plane = when (index % 4) {
+        0 -> SnowPlane.entries[(index / 4 + 1) % SnowPlane.entries.size]
+        1 -> SnowPlane.FAR
+        2 -> if (depth < .50f) SnowPlane.FAR else SnowPlane.MIDDLE
+        else -> if (depth < .65f) SnowPlane.MIDDLE else SnowPlane.NEAR
+    }
 }
 
 /** One immutable sample in screen coordinates for both particles and glass.
@@ -90,21 +112,40 @@ internal class ScreenGravity private constructor(
 internal class ParticlePhysics(val style: ParticleStyle, private val random: Random = Random.Default) {
     private var directionX = 0f
     private var directionY = 1f
+    private var cameraX = 0f
+    private var cameraY = 0f
+    private var lastScroll = Float.NaN
 
     val particles = Array(95) { index ->
         BackgroundParticle(random, index).apply {
             if (style == ParticleStyle.PIXELS) radius = 4.5f * (.45f + depth * .59f)
+            if (style == ParticleStyle.SNOW) {
+                radius = if (crystal >= 0) plane.size * (1f + .16f * depth)
+                    else (.56f + .62f * depth) * plane.size / 4.2f
+                alpha = if (crystal >= 0) plane.brightness else .16f + .42f * depth
+            }
         }
     }
 
     fun count(densityPercent: Int) = (style.population * densityPercent * .01f)
         .roundToInt().coerceIn(1, particles.size)
 
-    fun advance(seconds: Float, w: Float, h: Float, count: Int, gravity: ScreenGravity = ScreenGravity.Upright) {
+    fun advance(seconds: Float, w: Float, h: Float, count: Int, gravity: ScreenGravity = ScreenGravity.Upright,
+        scrollDp: Float = 0f, frameSeconds: Float = seconds) {
         if (w <= 0f || h <= 0f) return
         val smoothing = 1f - exp(-seconds / .16f)
         directionX += (gravity.downX - directionX) * smoothing
         directionY += (gravity.downY - directionY) * smoothing
+        // Camera motion is independent of the chosen snowfall speed. A tilt
+        // produces a finite depth shift in addition to the direction of fall.
+        val follow = if (style == ParticleStyle.SNOW) 1f - exp(-frameSeconds / .074f) else 0f
+        val shiftX = (gravity.side - cameraX) * follow
+        val shiftY = (gravity.pitch - cameraY) * follow
+        cameraX += shiftX
+        cameraY += shiftY
+        if (!lastScroll.isFinite()) lastScroll = scrollDp
+        val scroll = (scrollDp - lastScroll) * follow
+        lastScroll += scroll
         for (index in 0 until count) {
             val p = particles[index]
             val z = p.depth
@@ -120,8 +161,16 @@ internal class ParticlePhysics(val style: ParticleStyle, private val random: Ran
             val vy: Float
             when (style) {
                 ParticleStyle.SNOW -> {
-                    val speed = 21f + z * 43f
-                    val drift = wave * 6.5f
+                    val flake = p.crystal >= 0
+                    if (flake) {
+                        val spin = if (p.crystal % 2 == 0) .26f else -.29f
+                        p.sway = (p.sway + seconds * (spin + .15f * wave) + 6.2831855f) % 6.2831855f
+                        p.alpha = p.plane.brightness + .075f * wave
+                    }
+                    p.x += shiftX * p.plane.tilt / w
+                    p.y += (shiftY * p.plane.tilt + scroll * p.plane.scroll) / h
+                    val speed = p.plane.fall * (.9f + .25f * z)
+                    val drift = wave * (if (flake) 1.04f else .62f) * p.plane.size
                     vx = speed * directionX + drift * directionY
                     vy = speed * directionY - drift * directionX
                 }
@@ -170,12 +219,11 @@ internal class ParticlePhysics(val style: ParticleStyle, private val random: Ran
             val margin = p.radius + if (style == ParticleStyle.PIXELS) 2.5f else 1f
             val mx = margin / w
             val my = margin / h
-            if (style == ParticleStyle.PIXELS) {
+            if (style == ParticleStyle.PIXELS || style == ParticleStyle.SNOW) {
                 // Wrap off-screen, preserving the other axis, size and phase.
-                if (p.x > 1f + mx) p.x -= 1f + 2f * mx
-                if (p.x < -mx) p.x += 1f + 2f * mx
-                if (p.y > 1f + my) p.y -= 1f + 2f * my
-                if (p.y < -my) p.y += 1f + 2f * my
+                // Reversing a swipe must bring the same flakes back into view.
+                if (p.x > 1f + mx || p.x < -mx) p.x = (p.x + mx).mod(1f + 2f * mx) - mx
+                if (p.y > 1f + my || p.y < -my) p.y = (p.y + my).mod(1f + 2f * my) - my
                 continue
             }
             when {

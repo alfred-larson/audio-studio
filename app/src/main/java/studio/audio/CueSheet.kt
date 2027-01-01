@@ -64,8 +64,7 @@ internal fun CueSheet(vm: StudioViewModel, audio: AudioSource, close: () -> Unit
         if (index >= 0) scope.launch { list.animateScrollToItem(index + 1) }
     }
 
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(appText(R.string.ui_markers), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -98,7 +97,7 @@ internal fun CueSheet(vm: StudioViewModel, audio: AudioSource, close: () -> Unit
                 }
                 itemsIndexed(cues.entries, key = { _, mark -> mark.frame }) { index, mark ->
                     val frame = mark.frame
-                    val inside = frame in vm.start until vm.end
+                    val inside = vm.selection.keeps(frame)
                     val range = cues.slice(frame, audio.frames)
                     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
                         .clickable(enabled = !vm.busy) {
@@ -115,7 +114,7 @@ internal fun CueSheet(vm: StudioViewModel, audio: AudioSource, close: () -> Unit
                         IconButton(enabled = !vm.busy && range != null, onClick = {
                             range ?: return@IconButton
                             vm.crop(range.first, range.second)
-                            vm.seek(range.first)
+                            vm.seek(vm.start)
                             close()
                         }) {
                             StudioIcon(Glyph.ContentCut, if (index == cues.entries.lastIndex)
@@ -140,7 +139,7 @@ internal fun CueSheet(vm: StudioViewModel, audio: AudioSource, close: () -> Unit
             })
         }
         outside?.let(cues::at)?.let { mark ->
-            AlertDialog(onDismissRequest = { outside = null }, title = { Text(appText(R.string.ui_marker_outside_selection)) },
+            StudioDialog(onDismissRequest = { outside = null }, title = { Text(appText(R.string.ui_marker_outside_selection)) },
                 text = { Text(appText(R.string.ui_clear_the_trim_and_jump_to_you, mark.label)) },
                 dismissButton = { TextButton(onClick = { outside = null }) { Text(appText(R.string.ui_cancel)) } },
                 confirmButton = { TextButton(onClick = {
@@ -158,11 +157,11 @@ private fun EditCue(mark: CuePoint, close: () -> Unit, change: (String, Int) -> 
     var color by rememberSaveable(mark.frame) { mutableIntStateOf(mark.color) }
     val palette = cuePalette()
     val names = listOf(appText(R.string.ui_theme_color), appText(R.string.ui_pink), appText(R.string.ui_orange), appText(R.string.ui_green), appText(R.string.ui_light_blue), appText(R.string.ui_gold))
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close, title = { Text(appText(R.string.ui_marker) + formatTime(mark.frame)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                StudioTextField(
                     value = name, onValueChange = { name = it.take(CueList.NAME_LIMIT) },
                     label = { Text(appText(R.string.ui_marker_name)) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium

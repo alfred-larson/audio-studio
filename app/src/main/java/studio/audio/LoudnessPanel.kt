@@ -11,8 +11,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -26,7 +28,7 @@ import kotlin.math.*
 internal fun LoudnessButton(vm: StudioViewModel, audio: AudioSource) {
     var open by remember(audio.pcm) { mutableStateOf(false) }
     val ready = !vm.busy && !vm.streaming && vm.loadProgress == null
-    OutlinedButton(onClick = { open = true }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+    StudioButton(style = ButtonStyle.OUTLINE, onClick = { open = true }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
         StudioIcon(Glyph.Equalizer, null, Modifier.size(19.dp))
         Spacer(Modifier.width(8.dp))
         Text(appText(R.string.ui_check_loudness))
@@ -51,6 +53,7 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
         val now = vm.currentConfig()
         return vm.source?.pcm == audio.pcm && vm.bypass == bypass && !vm.busy && !vm.streaming &&
             vm.loadProgress == null && config.start == now.start && config.end == now.end &&
+            config.cutAt == now.cutAt && config.cutFrames == now.cutFrames &&
             config.keepTail == now.keepTail && config.params.contentEquals(now.params)
     }
 
@@ -69,9 +72,7 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
         }
     }
 
-    ModalBottomSheet(onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(appText(R.string.ui_loudness_and_peaks), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -84,11 +85,11 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
                     !current() -> Text(appText(R.string.ui_settings_changed_reopen_the_analysis))
                     failed -> Text(appText(R.string.ui_couldnt_measure_loudness_check_the_original_file), color = scheme.error)
                     stats == null -> {
-                        Text(appText(R.string.ui_measuring_selection, percent))
-                        LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+                        MeasurementProgress(percent)
+                        StudioProgress(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
                         Text(appText(R.string.ui_audio_is_processed_on_this_device_you),
                             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                        OutlinedButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text(appText(R.string.ui_loudness_panel_cancel)) }
+                        StudioButton(style = ButtonStyle.OUTLINE, onClick = close, modifier = Modifier.fillMaxWidth()) { Text(appText(R.string.ui_loudness_panel_cancel)) }
                     }
                     else -> {
                         MeterOverview(stats, target)
@@ -111,9 +112,10 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
                         if (problem != null) Text(problem, color = scheme.onSurfaceVariant)
                         else if (stats.integrated != null) {
                             Text(appText(R.string.ui_target_loudness_lufs), style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 for (level in listOf(-14, -16, -18, -23)) {
-                                    FilterChip(selected = level == target, onClick = { target = level },
+                                    StudioChip(selected = level == target, onClick = { target = level },
                                         label = { Text("−${abs(level)}", fontFamily = LocalNumericFont.current) })
                                 }
                             }
@@ -127,7 +129,7 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
                                 Text(appText(R.string.ui_estimate_lufs_dbtp, decimal(gain.predictedLufs), decimal(gain.predictedPeak), bound),
                                     style = MaterialTheme.typography.bodyMedium)
                                 val changed = abs(gain.volume - config.params[Param.VOLUME]) >= .005
-                                Button(enabled = changed, onClick = {
+                                StudioButton(enabled = changed, onClick = {
                                     if (current()) vm.change(Param.VOLUME, gain.volume)
                                     close()
                                 }, modifier = Modifier.fillMaxWidth()) {
@@ -146,7 +148,7 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
                                 color = scheme.error, style = MaterialTheme.typography.bodyMedium)
                         }
                         stats.peakPosition(config.params, config.start, config.end)?.let { frame ->
-                            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                            StudioButton(style = ButtonStyle.OUTLINE, modifier = Modifier.fillMaxWidth(), onClick = {
                                 if (current()) vm.seek(frame)
                                 close()
                             }) { Text(appText(R.string.ui_jump_to_sample_peak, formatTime(frame))) }
@@ -157,6 +159,29 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MeasurementProgress(percent: Int) {
+    val style = MaterialTheme.typography.titleSmall.copy(
+        fontFamily = LocalNumericFont.current, fontFeatureSettings = "tnum"
+    )
+    // Not all installed typefaces have tabular digits. Reserve the entire
+    // counter even at 0% so neither the label nor the sheet changes height.
+    val measurer = LocalStudioMeasurer.current
+    val density = LocalDensity.current
+    val width = remember(measurer, style, density) {
+        fun widthOf(s: String) = measurer.measure(s, style, softWrap = false).size.width
+        val digit = ('0'..'9').maxOf { widthOf(it.toString()) }
+        with(density) { (3 * digit + widthOf("%") + 2).toDp() }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(appText(R.string.ui_measuring_selection), Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium)
+        Text("${percent.coerceIn(0, 100)}%", Modifier.width(width), maxLines = 1, softWrap = false,
+            textAlign = TextAlign.End, color = MaterialTheme.colorScheme.primary, style = style)
     }
 }
 
@@ -176,8 +201,7 @@ private fun MeterLine(label: String, value: String) {
 private fun MeterOverview(r: LoudnessReport, target: Int) {
     val c = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
-            .background(c.surfaceContainerHigh).padding(16.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).studioFill(c.surfaceContainerHigh).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -120,13 +120,14 @@ internal fun StudioLanguagePicker() {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StudioIcon(Glyph.Translate, null, Modifier.size(22.dp))
-            Text(label, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            FittedLabel(label, Modifier.weight(1f), maximum = 14.sp,
+                style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold))
             Text(current.nativeName, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             StudioIcon(Glyph.ExpandMore, null, Modifier.size(20.dp))
         }
     }
     if (expanded) {
-        AlertDialog(
+        StudioDialog(
             onDismissRequest = { expanded = false },
             shape = MaterialTheme.shapes.extraLarge,
             title = { Text(label) },
@@ -135,13 +136,15 @@ internal fun StudioLanguagePicker() {
                     for (option in StudioLanguage.entries) {
                         val checked = current == option
                         Row(
-                            Modifier.fillMaxWidth().selectable(checked, role = Role.RadioButton) {
+                            Modifier.fillMaxWidth().trackSurface(option == StudioLanguage.entries.first(),
+                                option == StudioLanguage.entries.last(), checked)
+                                .selectable(checked, role = Role.RadioButton) {
                                 expanded = false
                                 StudioLocales.select(context, option)
-                            }.heightIn(min = 52.dp),
+                            }.trackInset().heightIn(min = 52.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(selected = checked, onClick = null)
+                            StudioChoiceMark(checked, radio = true)
                             Spacer(Modifier.width(14.dp))
                             Text(option.nativeName, fontSize = 15.sp)
                         }

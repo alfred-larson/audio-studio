@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +21,8 @@ import kotlinx.coroutines.delay
 @Composable
 private fun DiscoveryItem(
     pick: TastePick,
+    position: Int,
+    count: Int,
     dates: YoutubeDates,
     liked: Boolean,
     pending: Boolean,
@@ -39,7 +41,7 @@ private fun DiscoveryItem(
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     val haptics = rememberPixelHaptics()
-    OnlineSongRow(track, selected, playing, pending, enabled, listen, dates) {
+    OnlineSongRow(track, position, count, selected, playing, pending, enabled, listen, dates) {
         IconToggleButton(checked = liked, onCheckedChange = { haptics.click(); vote() }, enabled = editable) {
             StudioIcon(if (liked) Glyph.Favorite else Glyph.Heart,
                 if (liked) appText(R.string.ui_remove_like) else appText(R.string.ui_more_like_this),
@@ -50,7 +52,7 @@ private fun DiscoveryItem(
         }
         Box {
             IconButton(onClick = { menu = true }) { StudioIcon(Glyph.More, appText(R.string.ui_recommendation_options)) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.surface) {
+            StudioMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.surface) {
                 Column(Modifier.widthIn(max = 265.dp).padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(appText(R.string.ui_similar_to), color = colors.primary, fontSize = 12.sp)
                     Text("${pick.reason.artist} — ${pick.reason.title}", style = MaterialTheme.typography.bodyMedium)
@@ -69,7 +71,7 @@ private fun DiscoveryItem(
 
 @Composable
 private fun DiscoveryInfo(close: () -> Unit, clear: (() -> Unit)?) {
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_about_this_mix), style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -138,7 +140,7 @@ internal fun ColumnScope.DiscoveryPanel(
     if (info) DiscoveryInfo(close = { info = false }, clear =
         if (feeds.none { shelf.authorized(it.site) || it.state != TasteState() }) null
         else ({ info = false; reset = true }))
-    if (reset) AlertDialog(
+    if (reset) StudioDialog(
         onDismissRequest = { reset = false },
         title = { Text(appText(R.string.ui_reset_recommendations)) },
         text = { Text(appText(R.string.ui_this_removes_your_ratings_and_recommendations_your)) },
@@ -169,7 +171,7 @@ internal fun ColumnScope.DiscoveryPanel(
             }
         }
         Box(Modifier.fillMaxWidth().height(4.dp)) {
-            if (loading || generating) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (loading || generating) StudioProgress(Modifier.fillMaxWidth())
         }
         LazyColumn(state = list, modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 14.dp)) {
             if (loading) return@LazyColumn
@@ -207,11 +209,11 @@ internal fun ColumnScope.DiscoveryPanel(
                 }
                 val visible = if (more) previewPicks(picks, previewed, SITE_PREVIEW_COUNT) else picks
                 if (overview) visible.mapTo(previewed) { it.song.key }
-                items(visible, key = { it.song.id },
-                    contentType = { "suggestion" }) { pick ->
+                itemsIndexed(visible, key = { _, pick -> pick.song.id },
+                    contentType = { _, _ -> "suggestion" }) { i, pick ->
                     val song = pick.song
                     val current = active == song.id
-                    DiscoveryItem(pick, dates, feed.state.liked(song), preparing == song.id, current, current && playing,
+                    DiscoveryItem(pick, i, visible.size, dates, feed.state.liked(song), preparing == song.id, current, current && playing,
                         enabled = !busy, editable = !feed.generating, canSave = canSave, listen = listen, save = save,
                         vote = { shelf.like(song) }, hide = { alreadyKnown ->
                             if (current || preparing == song.id) stop()
@@ -255,6 +257,7 @@ private fun DiscoveryStart(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (intro && LocalAppearance.current.expressive) MaterialEmblem(Glyph.AutoAwesome)
         if (feeds.size > 1) Text(feeds.joinToString(" · ") { it.site.mixTitle },
             color = colors.primary, style = MaterialTheme.typography.labelLarge)
         if (intro) Text(appText(R.string.ui_get_up_to_50_suggestions_based_on),
@@ -272,6 +275,7 @@ private fun DiscoveryStart(
 @Composable
 private fun DiscoveryAddMusic(addMusic: () -> Unit, browseDevice: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (LocalAppearance.current.expressive) MaterialEmblem(Glyph.Library)
         Text(appText(R.string.ui_add_a_few_tracks_with_a_title), style = MaterialTheme.typography.bodyMedium)
         StudioButton(onClick = addMusic, modifier = Modifier.fillMaxWidth()) { Text(appText(R.string.ui_add_music)) }
         TextButton(onClick = browseDevice, modifier = Modifier.fillMaxWidth()) {

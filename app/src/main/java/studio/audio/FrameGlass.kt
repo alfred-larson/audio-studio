@@ -16,24 +16,28 @@ import androidx.annotation.RequiresApi
 @RequiresApi(33)
 internal class FrameGlass(assets: AssetManager) {
     private val shader = RuntimeShader(assets.open("visuals/glass.agsl").bufferedReader().use { it.readText() })
-    private val panels = FloatArray(16 * 4)
-    private val clips = FloatArray(16 * 2)
+    private val panels = FloatArray(MAX_PANES * 4)
+    private val clips = FloatArray(MAX_PANES * 4)
+    private val profiles = FloatArray(MAX_PANES * 2)
     private val sharp by lazy { RenderEffect.createOffsetEffect(0f, 0f) }
     private var radius = 0f
     private var blurred: RenderEffect? = null
 
     fun apply(view: View, bounds: FloatArray, style: Appearance) {
-        if (bounds.size < 8 || bounds[0] <= 0f || bounds[1] <= 0f || view.width <= 0 || view.height <= 0) {
+        if (bounds.size < GLASS_HEADER + FLOATS_PER_PANE || bounds[0] <= 0f || bounds[1] <= 0f || view.width <= 0 || view.height <= 0) {
             view.setRenderEffect(null)
             return
         }
-        val count = (bounds.size - 2) / 6
-        bounds.copyInto(panels, 0, 2, 2 + count * 4)
-        bounds.copyInto(clips, 0, 2 + count * 4)
+        val count = (bounds.size - GLASS_HEADER) / FLOATS_PER_PANE
+        bounds.copyInto(panels, 0, GLASS_HEADER, GLASS_HEADER + count * 4)
+        bounds.copyInto(clips, 0, GLASS_HEADER + count * 4, GLASS_HEADER + count * 8)
+        bounds.copyInto(profiles, 0, GLASS_HEADER + count * 8, GLASS_HEADER + count * 10)
+        shader.setFloatUniform("fade", bounds[2], bounds[3])
         shader.setFloatUniform("layoutDp", bounds[0], bounds[1], style.radius.toFloat(), count.toFloat())
         shader.setFloatUniform("pixels", view.width / bounds[0], view.height / bounds[1])
         shader.setFloatUniform("panels", panels)
         shader.setFloatUniform("clips", clips)
+        shader.setFloatUniform("profiles", profiles)
         if (style.liquidGlass) shader.setFloatUniform("optics", style.glassDepth * .01f,
             style.glassDispersion * .01f, style.glassHighlights * .0038f, style.glassRimWidth.toFloat())
         else shader.setFloatUniform("optics", 0f, 0f, 0f, 0f)

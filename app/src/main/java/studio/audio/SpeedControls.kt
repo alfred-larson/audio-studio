@@ -133,7 +133,7 @@ private fun SweepTrace(vm: StudioViewModel, curve: SpeedSweep, selected: Int, se
     }
     val accent = if (vm.bypass) scheme.onSurfaceVariant else scheme.primary
     Column(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(scheme.surfaceVariant)
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).studioFill(scheme.surfaceVariant)
             .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

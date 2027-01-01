@@ -16,7 +16,6 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -61,7 +60,7 @@ internal fun PlaybackTimes(
     val density = LocalDensity.current
     val ink = LocalContentColor.current
     val accent = MaterialTheme.colorScheme.primary
-    val measurer = rememberTextMeasurer(cacheSize = 14)
+    val measurer = LocalStudioMeasurer.current
     val glyphs = remember(measurer, style) {
         "0123456789:.".associateWith { measurer.measure(it.toString(), style, maxLines = 1) }
     }

@@ -82,6 +82,20 @@ fun main() = runBlocking {
         check(restored.session.notes.cues.entries == markers.entries)
         val again = store.save("Мой проект · 2", restored.session, frames, scratch)
         check(again.blob == item.blob && again.id != item.id && store.scan().projects.size == 2)
+        // The middle can be empty (a freshly enabled cut) or non-empty.
+        // Its handles are in source coordinates, the cursor in joined time.
+        for (end in listOf(34000L, 256000L)) {
+            val parked = EditPoint(defaultParams(), frames / 2, frames / 2, false, false, true)
+            val cut = snapshot.copy(end = end, removeInside = true, cursor = 290000,
+                notes = ClipNotes(markers, parked, true))
+            val saved = store.save("Cut", cut, frames, audio)
+            check(saved.session.matchesProject(store.scan().projects.first { it.id == saved.id }.session))
+            val copy = restore(archive(saved, art))
+            check(copy.session.matchesProject(cut) && copy.session.cursor == cut.cursor)
+            check(copy.session.notes.alternate!!.same(parked))
+            check(scratch.readBytes().contentEquals(audio.readBytes()))
+            store.delete(saved)
+        }
         val plain = store.save("Черновик", snapshot.copy(tags = null), frames, audio)
         val bare = restore(archive(plain, null))
         check(bare.cover == null && bare.session.tags == null)

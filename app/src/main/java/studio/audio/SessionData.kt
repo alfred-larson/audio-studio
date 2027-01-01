@@ -67,7 +67,8 @@ internal data class SavedSession(
     val notes: ClipNotes = ClipNotes(),
     val track: String? = null,
     val projectId: String? = null,
-    val tags: TrackTags? = null
+    val tags: TrackTags? = null,
+    val removeInside: Boolean = false
 )
 
 /** Wire format shared by the last open editor and named local projects. */
@@ -91,6 +92,7 @@ internal fun encodeSession(session: SavedSession): JSONObject {
         put("pcm", session.pcm)
         put("start", session.start)
         put("end", session.end)
+        if (session.removeInside) put("remove_inside", true)
         put("cursor", session.cursor)
         put("params", parameters)
         put("loop", session.repeat == RepeatMode.TRACK)
@@ -110,8 +112,10 @@ internal fun encodeSession(session: SavedSession): JSONObject {
 internal fun decodeSession(json: JSONObject, frames: Long): SavedSession {
     require(json.getInt("version") == 2 && frames > 0L)
     val params = json.getJSONArray("params").readDspParams()
-    val start = json.getLong("start").coerceIn(0L, frames - 1)
-    val end = json.getLong("end").coerceIn(start + 1, frames)
+    val inside = json.optBoolean("remove_inside")
+    val start = json.getLong("start").coerceIn(0L, if (inside) frames else frames - 1)
+    val end = json.getLong("end").coerceIn(if (inside) start else start + 1, frames)
+    val selection = TrimSelection(frames, start, end, inside && end - start < frames)
     val repeat = RepeatMode.restore(json.optString("repeat"), json.optBoolean("loop", false))
 
     return SavedSession(
@@ -124,8 +128,9 @@ internal fun decodeSession(json: JSONObject, frames: Long): SavedSession {
         pcm = json.optString("pcm"),
         start = start,
         end = end,
+        removeInside = selection.inside,
         // Older sessions in track repeat mode could point outside the saved selection.
-        cursor = json.getLong("cursor").takeIf { it in start..end } ?: start,
+        cursor = json.getLong("cursor").takeIf { it in selection.start..selection.end } ?: selection.start,
         params = params,
         repeat = repeat,
         bypass = json.optBoolean("bypass", false),

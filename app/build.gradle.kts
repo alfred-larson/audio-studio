@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -10,7 +9,7 @@ val separateApks = providers.gradleProperty("splitApks").orNull.toBoolean()
 android {
     namespace = "studio.audio"
 
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
 
     ndkVersion = "28.2.13676358"
 
@@ -20,8 +19,8 @@ android {
         minSdk = 26
         targetSdk = 35
 
-        versionCode = 645
-        versionName = "6.30.5"
+        versionCode = 648
+        versionName = "6.31.2"
 
         if (!separateApks) ndk { abiFilters += studioAbis }
 
@@ -85,10 +84,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -128,7 +123,7 @@ dependencies {
 
     implementation(
         platform(
-            "androidx.compose:compose-bom:2025.04.01"
+            "androidx.compose:compose-bom:2026.12.00"
         )
     )
 

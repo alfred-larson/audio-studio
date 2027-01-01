@@ -32,6 +32,33 @@ class PublicAudioTest(unittest.TestCase):
             ]
             return studio_bc.StudioBandcampTrackIE()._real_extract("studio-bc:7:41")
 
+    def test_bandcamp_distinguishes_network_errors_from_rejections(self):
+        for cause, detail in (
+            (studio_bc.URLError(TimeoutError()), "timeout"),
+            (ConnectionResetError(), "connection failed"),
+            (studio_bc.URLError(studio_bc.SSLError()), "certificate verification failed"),
+            (HTTPError("https://bandcamp.com", 429, "", {}, io.BytesIO()), "HTTP Error 429"),
+            (ValueError(), "track unavailable"),
+        ):
+            with self.subTest(detail=detail), patch.object(studio_bc, "build_opener") as client:
+                client.return_value.open.side_effect = cause
+                with self.assertRaisesRegex(ExtractorError, detail):
+                    studio_bc.StudioBandcampTrackIE()._real_extract("studio-bc:7:41")
+
+    def test_clip_policy_is_preserved_when_format_name_does_not_say_preview(self):
+        extractor = studio_sc.StudioSoundcloudIE()
+        info = {"policy": "SNIP"}
+        for preview in (True, False):
+            result = {"formats": [{"format_id": "http_mp3"}]}
+            with patch.object(studio_sc.SoundcloudIE, "_extract_info_dict", return_value=result), \
+                    patch.object(extractor, "get_param", return_value=preview):
+                if preview:
+                    media = extractor._extract_info_dict(info)
+                    self.assertIn("preview", media["formats"][0]["format_id"])
+                else:
+                    with self.assertRaisesRegex(ExtractorError, "preview only"):
+                        extractor._extract_info_dict(info)
+
     def test_selects_only_the_requested_track(self):
         self.details["tracks"].insert(0, dict(self.track, track_id=42, title="Other"))
         result = self.bandcamp()

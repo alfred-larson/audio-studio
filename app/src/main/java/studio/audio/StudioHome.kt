@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -55,7 +56,7 @@ internal fun StudioHome(
     if (showMix) MixPanel(vm, { showMix = false }, ::play)
     if (showRecent) RecentDialog(vm, recent, { showRecent = false }, ::play)
     Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
+        PanelColumn(
             modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -119,8 +120,10 @@ internal fun StudioHome(
                                     StudioIcon(Glyph.AccessTime, appText(R.string.ui_listening_history))
                                 }
                             }
-                            for (track in picks.take(4)) {
-                                RecentRow(vm, track) { play(shelf.choose(track)) }
+                            val count = minOf(picks.size, 4)
+                            repeat(count) { index ->
+                                val track = picks[index]
+                                RecentRow(vm, track, index, count) { play(shelf.choose(track)) }
                             }
                         }
                     }
@@ -220,6 +223,7 @@ private fun CurrentProject(vm: StudioViewModel, edit: () -> Unit, listen: () -> 
 private fun GroupCard(key: String, title: String, count: Int, icon: Glyph, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val simple = LocalVisualMode.current.simple
+    val expressive = LocalAppearance.current.expressive
     val dark = LocalAppearance.current.dark
     val tint = when (key) {
         FAVORITES -> Color(0xffeb4778)
@@ -230,20 +234,20 @@ private fun GroupCard(key: String, title: String, count: Int, icon: Glyph, open:
     val paper = lerp(colors.surface, tint, if (dark) .20f else .15f)
     val paint = lerp(colors.onSurface, tint, if (dark) .52f else .59f)
     val width = 128.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
-    Column(
-        Modifier.width(width).clip(MaterialTheme.shapes.medium).background(paper).drawWithCache {
-            val center = Offset(size.width * .94f, size.height * .09f)
-            val brush = Brush.radialGradient(listOf(tint.copy(.46f), tint.copy(0f)), center, size.width * .86f)
-            val stroke = Stroke(width = 1.4.dp.toPx())
-            onDrawBehind {
-                if (!simple) {
-                    drawRect(brush)
-                    for (i in 0..5) drawCircle(paint.copy(.15f), size.width * (.14f + i * .06f), center, style = stroke)
-                }
-            }
-        }.clickable(onClick = open).padding(12.dp)
-    ) {
-        Box(Modifier.size(33.dp).background(colors.surface.copy(.66f), CircleShape),
+    val tile = Modifier.width(width).clip(MaterialTheme.shapes.medium).studioFill(paper, tint.copy(.17f))
+    val surface = if (simple || expressive) tile else tile.drawWithCache {
+        val center = Offset(size.width * .94f, size.height * .09f)
+        val brush = Brush.radialGradient(listOf(tint.copy(.46f), tint.copy(0f)), center, size.width * .86f)
+        val stroke = Stroke(width = 1.4.dp.toPx())
+        onDrawBehind {
+            drawRect(brush)
+            for (i in 0..5) drawCircle(paint.copy(.15f), size.width * (.14f + i * .06f), center, style = stroke)
+        }
+    }
+    Column(surface.clickable(onClick = open).padding(12.dp)) {
+        if (expressive) {
+            MaterialEmblem(icon, 44.dp, fill = paint, ink = colors.surface)
+        } else Box(Modifier.size(33.dp).background(colors.surface.copy(.66f), CircleShape),
             contentAlignment = Alignment.Center) {
             StudioIcon(icon, null, Modifier.size(19.dp), paint)
         }
@@ -255,8 +259,12 @@ private fun GroupCard(key: String, title: String, count: Int, icon: Glyph, open:
 }
 
 @Composable
-private fun RecentRow(vm: StudioViewModel, track: LibraryTrack, play: () -> Unit) {
+private fun RecentRow(vm: StudioViewModel, track: LibraryTrack, index: Int, count: Int, play: () -> Unit) {
     val current = track.uri == vm.currentTrackUri && vm.source != null
+    if (LocalAppearance.current.expressive) {
+        MaterialSong(vm, track, index, count, current, !vm.busy, play)
+        return
+    }
     val shelf = vm.music
     val liked = track.uri in shelf.book.liked
     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
@@ -278,8 +286,7 @@ private fun RecentDialog(vm: StudioViewModel, items: List<LibraryTrack>, close: 
     val shelf = vm.music
     val recent = shelf.recent
     var confirming by rememberSaveable { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp),
             contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
@@ -298,7 +305,9 @@ private fun RecentDialog(vm: StudioViewModel, items: List<LibraryTrack>, close: 
                     }
                 } else Spacer(Modifier.height(16.dp))
             }
-            items(items, key = { it.uri }) { track -> RecentRow(vm, track) { play(shelf.choose(track)) } }
+            itemsIndexed(items, key = { _, track -> track.uri }) { index, track ->
+                RecentRow(vm, track, index, items.size) { play(shelf.choose(track)) }
+            }
         }
     }
 }

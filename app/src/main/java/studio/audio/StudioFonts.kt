@@ -18,11 +18,26 @@ val LocalNumericFont = compositionLocalOf<FontFamily> { FontFamily.Monospace }
 // used for headings and labels. All font files and OFL notices ship in the APK.
 enum class StudioFont(
     private val caption: StudioLabel,
-    @FontRes val resource: Int,
-    @FontRes val bold: Int = 0,
-    @FontRes val cyrillic: Int = 0
+    @param:FontRes val resource: Int,
+    @param:FontRes val bold: Int = 0,
+    @param:FontRes val cyrillic: Int = 0,
+    val variable: Boolean = bold == 0 && resource != 0
 ) {
     SYSTEM(StudioLabel("Системный", "System", "Системний"), 0),
+    TEKTUR(StudioLabel("Tektur"), R.font.tektur),
+    TIKTOK_SANS(StudioLabel("TikTok Sans"), R.font.tiktoksans),
+    MONTSERRAT_ALTERNATES(StudioLabel("Montserrat Alternates"), R.font.montserratalternates, R.font.montserratalternates_bold),
+    RUBIK_GLITCH(StudioLabel("Rubik Glitch"), R.font.rubikglitch, variable = false),
+    TINY5(StudioLabel("Tiny5"), R.font.tiny5),
+    SN_PRO(StudioLabel("SN Pro"), R.font.snpro),
+    JURA(StudioLabel("Jura"), R.font.jura),
+    RUBIK_BUBBLES(StudioLabel("Rubik Bubbles"), R.font.rubikbubbles, variable = false),
+    GEIST(StudioLabel("Geist"), R.font.geist),
+    HANDJET(StudioLabel("Handjet"), R.font.handjet),
+    OSWALD(StudioLabel("Oswald"), R.font.oswald),
+    RUBIK_WET_PAINT(StudioLabel("Rubik Wet Paint"), R.font.rubikwetpaint, variable = false),
+    GABRIELA(StudioLabel("Gabriela"), R.font.gabriela, variable = false),
+    PACIFICO(StudioLabel("Pacifico"), R.font.pacifico, variable = false),
     MONOCRAFT(StudioLabel("Monocraft"), R.font.monocraft, R.font.monocraft_bold),
     JETBRAINS(StudioLabel("JetBrains Mono"), R.font.jetbrainsmono),
     FIRA(StudioLabel("Fira Code"), R.font.firacode),
@@ -35,11 +50,11 @@ enum class StudioFont(
     EXO(StudioLabel("Exo 2"), R.font.exo2),
     RAJDHANI(StudioLabel("Rajdhani"), R.font.rajdhani, R.font.rajdhani_bold, R.font.exo2),
     OXANIUM(StudioLabel("Oxanium"), R.font.oxanium, cyrillic = R.font.exo2),
-    AUDIOWIDE(StudioLabel("Audiowide"), R.font.audiowide, cyrillic = R.font.unbounded),
+    AUDIOWIDE(StudioLabel("Audiowide"), R.font.audiowide, cyrillic = R.font.unbounded, variable = false),
     RUBIK(StudioLabel("Rubik"), R.font.rubik),
     NUNITO(StudioLabel("Nunito"), R.font.nunito),
     UNBOUNDED(StudioLabel("Unbounded"), R.font.unbounded),
-    RUSSO(StudioLabel("Russo One"), R.font.russoone),
+    RUSSO(StudioLabel("Russo One"), R.font.russoone, variable = false),
     COMFORTAA(StudioLabel("Comfortaa"), R.font.comfortaa),
     ONEST(StudioLabel("Onest"), R.font.onest);
 
@@ -54,7 +69,7 @@ enum class StudioFont(
                 PairedFont(this, FontWeight.Bold)
             )
             bold != 0 -> FontFamily(Font(resource), Font(bold, weight = FontWeight.Bold))
-            this == AUDIOWIDE || this == RUSSO -> FontFamily(Font(resource))
+            !variable -> FontFamily(Font(resource))
             else -> FontFamily(listOf(400, 500, 600, 700).map { weight ->
                 Font(
                     resource, weight = FontWeight(weight),
@@ -86,7 +101,7 @@ private class PairedFont(
                     if (variable) builder.setFontVariationSettings("'wght' $weight").setWeight(weight)
                     return PlatformFamily.Builder(builder.build()).build()
                 }
-                Typeface.CustomFallbackBuilder(family(resource, face.bold == 0 && face != StudioFont.AUDIOWIDE))
+                Typeface.CustomFallbackBuilder(family(resource, face.variable))
                     .addCustomFallback(family(face.cyrillic, true))
                     .setSystemFallback("sans-serif")
                     .setStyle(PlatformStyle(weight, PlatformStyle.FONT_SLANT_UPRIGHT))

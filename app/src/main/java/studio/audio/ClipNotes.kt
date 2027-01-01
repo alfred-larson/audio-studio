@@ -48,6 +48,19 @@ internal class CueList private constructor(val entries: List<CuePoint>) {
 
     fun at(frame: Long): CuePoint? = entries.getOrNull(entries.binarySearchBy(frame) { it.frame })
 
+    /** Keep saved markers on the original timeline. Only a rendered copy
+     * skips markers in the gap and moves the remaining ones up to the join. */
+    fun retained(cutAt: Long, cutFrames: Long): CueList {
+        if (cutFrames == 0L || entries.isEmpty()) return this
+        return CueList(entries.mapNotNull { mark ->
+            when {
+                mark.frame < cutAt -> mark
+                mark.frame >= cutAt + cutFrames -> mark.copy(frame = mark.frame - cutFrames)
+                else -> null
+            }
+        })
+    }
+
     fun add(frame: Long, frames: Long): CueList {
         if (entries.size >= LIMIT || frame !in 0 until frames) return this
         val slot = entries.binarySearchBy(frame) { it.frame }
@@ -105,6 +118,7 @@ internal class ClipNotes(
                 put("alternate", JSONObject().apply {
                     put("start", take.start)
                     take.end?.let { put("end", it) }
+                    if (take.removeInside) put("remove_inside", true)
                     put("bypass", take.bypass)
                     put("tail", take.keepTail)
                     put("values", JSONArray().also { a -> take.values.forEach { a.put(it) } })
@@ -124,8 +138,9 @@ internal class ClipNotes(
                 require(SoundPreset.validParams(params))
                 val a = obj.getLong("start")
                 val b = if (obj.has("end")) obj.getLong("end") else null
-                require(a in 0 until frames && (b == null || b in (a + 1)..frames))
-                EditPoint(params, a, b, obj.optBoolean("bypass", false), obj.optBoolean("tail", true))
+                val inside = obj.optBoolean("remove_inside")
+                TrimSelection(frames, a, b ?: frames, inside)
+                EditPoint(params, a, b, obj.optBoolean("bypass", false), obj.optBoolean("tail", true), inside)
             }.getOrNull()
             return ClipNotes(cues, alternate, alternate != null && root.optBoolean("second", false))
         }

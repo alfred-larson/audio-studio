@@ -17,7 +17,7 @@ internal fun PlaylistUpdate(imports: LibraryImports, change: PlaylistChange) {
     val applyAll = exact || newer.isEmpty()
     val missing = change.missing
     val skipped = change.received.skipped
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = imports::dismissReview,
         title = { Text(appText(R.string.ui_update_playlist)) },
         text = {

@@ -1,5 +1,6 @@
 package studio.audio
 
+import android.os.Build
 import android.os.SystemClock
 
 import androidx.compose.foundation.Canvas
@@ -19,10 +20,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -65,7 +68,27 @@ class SpectrumSettings {
     var range by mutableIntStateOf(90)
     var release by mutableIntStateOf(105)
     var weight by mutableStateOf("4.5")
-    var scrolling by mutableStateOf(false)
+}
+
+// Two vertices per frequency bin. Interpolate the opacity across the strip
+// in one draw instead of submitting hundreds of overlapping rectangles.
+private class HeatmapStrip {
+    private val xy = FloatArray(SPECTRUM_POINTS * 4)
+    private val colors = IntArray(SPECTRUM_POINTS * 2)
+    private val paint = android.graphics.Paint()
+
+    fun column(i: Int, x: Float, height: Float, argb: Int) {
+        xy[4 * i] = x
+        xy[4 * i + 2] = x
+        xy[4 * i + 3] = height
+        colors[2 * i] = argb
+        colors[2 * i + 1] = argb
+    }
+
+    fun draw(canvas: android.graphics.Canvas) {
+        canvas.drawVertices(android.graphics.Canvas.VertexMode.TRIANGLE_STRIP, xy.size, xy, 0,
+            null, 0, colors, 0, null, 0, 0, paint)
+    }
 }
 
 private class SpectrumBuffers {
@@ -80,6 +103,10 @@ private class SpectrumBuffers {
     val curve = Path()
     val fill = Path()
     val peakPath = Path()
+    val heatmap by lazy(LazyThreadSafetyMode.NONE) { HeatmapStrip() }
+    val bars = FloatArray(48 * 4)
+    val markers = FloatArray(48 * 4)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
 
     fun reset() {
         raw.fill(-155f)
@@ -89,6 +116,7 @@ private class SpectrumBuffers {
     }
 
     fun updateWeighting(mode: String) {
+        val slope = mode.toDoubleOrNull() ?: 0.0
         for (i in frequencies.indices) {
             val f = frequencies[i].toDouble()
 
@@ -101,7 +129,7 @@ private class SpectrumBuffers {
 
                 (20.0 * log10(numerator / denominator) + 2.0).toFloat()
             } else {
-                ((mode.toDoubleOrNull() ?: 0.0) * log2(f / 1000.0)).toFloat()
+                (slope * log2(f / 1000.0)).toFloat()
             }
         }
     }
@@ -226,12 +254,7 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
 
     Box(
         modifier = modifier
-            .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInWindow()
-                val visible = coordinates.isAttached && bounds.width > 1f && bounds.height > 1f
-
-                if (actuallyVisible != visible) actuallyVisible = visible
-            }
+            .onVisibilityChanged(minFractionVisible = 0f) { actuallyVisible = it }
             .then(if (compact) Modifier else Modifier.pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { point ->
@@ -252,7 +275,7 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
                 )
             })
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
             revision.intValue
 
             if (!settings.enabled || !playing) return@Canvas
@@ -265,6 +288,10 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
             if (bars) {
                 val count = if (compact && w < 160.dp.toPx()) 24 else 48
                 val width = w / count
+                val levels = buffers.bars
+                val markers = buffers.markers
+                var used = 0
+                val showPeaks = settings.peaks
                 for (band in 0 until count) {
                     var level = -155f
                     var peak = -155f
@@ -274,10 +301,29 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
                     }
                     val top = h * (-level / range).coerceIn(0f, 1f)
                     val x = width * (band + .5f)
-                    drawLine(colors.primary, Offset(x, top), Offset(x, h), width * .73f)
+                    val slot = band * 4
+                    levels[slot] = x
+                    levels[slot + 1] = top
+                    levels[slot + 2] = x
+                    levels[slot + 3] = h
                     val y = h * (-peak / range).coerceIn(0f, 1f)
-                    if (settings.peaks && y < h) drawLine(colors.tertiary,
-                        Offset(x - width * .37f, y), Offset(x + width * .37f, y), 1.5.dp.toPx())
+                    if (showPeaks && y < h) {
+                        markers[used++] = x - width * .37f
+                        markers[used++] = y
+                        markers[used++] = x + width * .37f
+                        markers[used++] = y
+                    }
+                }
+                // The bars never overlap. Submit each colour in a single draw.
+                val canvas = drawContext.canvas.nativeCanvas
+                val paint = buffers.paint
+                paint.color = colors.primary.toArgb()
+                paint.strokeWidth = width * .73f
+                canvas.drawLines(levels, 0, count * 4, paint)
+                if (used > 0) {
+                    paint.color = colors.tertiary.toArgb()
+                    paint.strokeWidth = 1.5.dp.toPx()
+                    canvas.drawLines(markers, 0, used, paint)
                 }
                 return@Canvas
             }
@@ -293,6 +339,9 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
             fill.moveTo(0f, h)
 
             val step = w / (n - 1)
+            val heat = settings.heatmap
+            val strip = if (heat && Build.VERSION.SDK_INT >= 29) buffers.heatmap else null
+            val peaksEnabled = settings.peaks
 
             for (i in 0 until n) {
                 val x = i * step
@@ -301,20 +350,18 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
                 val y = h - level * h
                 val peakY = h - peak * h
 
-                if (settings.heatmap && !settings.scrolling) {
-                    drawRect(
-                        color = colors.primary.copy(alpha = level * level * 0.19f),
-                        topLeft = Offset(x, 0f),
-                        size = Size(step + 0.5f, h)
-                    )
+                if (heat) {
+                    val tint = colors.primary.copy(alpha = level * level * 0.19f)
+                    if (strip != null) strip.column(i, x, h, tint.toArgb())
+                    else drawRect(tint, Offset(x, 0f), Size(step + 0.5f, h))
                 }
 
                 if (i == 0) {
                     line.moveTo(x, y)
-                    peaks.moveTo(x, peakY)
+                    if (peaksEnabled) peaks.moveTo(x, peakY)
                 } else {
                     line.lineTo(x, y)
-                    peaks.lineTo(x, peakY)
+                    if (peaksEnabled) peaks.lineTo(x, peakY)
                 }
 
                 fill.lineTo(x, y)
@@ -323,10 +370,11 @@ fun LiveSpectrum(playing: Boolean, settings: SpectrumSettings, modifier: Modifie
             fill.lineTo(w, h)
             fill.close()
 
+            strip?.draw(drawContext.canvas.nativeCanvas)
             drawPath(fill, gradient)
             drawPath(line, colors.primary.copy(alpha = 0.76f), style = Stroke(1.1.dp.toPx()))
 
-            if (settings.peaks) {
+            if (peaksEnabled) {
                 drawPath(peaks, colors.primary.copy(alpha = 0.34f), style = Stroke(0.8.dp.toPx()))
             }
 
@@ -373,10 +421,13 @@ private fun SpectrumTooltip(cursor: Float, raw: FloatArray, frequencies: FloatAr
         }
     }
 
+    val colors = MaterialTheme.colorScheme
+    val a = LocalAppearance.current
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        color = if (a.liquidGlass) androidx.compose.ui.graphics.Color.Transparent else colors.surface.copy(.94f),
+        contentColor = colors.onSurface,
         shape = MaterialTheme.shapes.small,
-        modifier = Modifier.padding(6.dp)
+        modifier = Modifier.padding(6.dp).insetGlass(colors.surface.copy(.72f), (a.radius * .55f).dp)
     ) {
         Text(
             text = text,

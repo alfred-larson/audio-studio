@@ -1,6 +1,9 @@
 package studio.audio
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -29,8 +32,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+
+// Render the system numeral in the lower opening of the Material replay
+// icon. Mirror only the arrow and keep the two digits on the same baseline.
+private fun Modifier.seekLabel(forward: Boolean, ink: Color) = drawWithCache {
+    val digit = android.graphics.Path()
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        textSize = 100f
+    }
+    paint.getTextPath("5", 0, 1, 0f, 0f, digit)
+    val path = digit.asComposePath()
+    val bounds = path.getBounds()
+    val factor = size.height * (5.85f / 24f) / bounds.height.coerceAtLeast(1f)
+    digit.transform(android.graphics.Matrix().apply {
+        setScale(factor, factor)
+        postTranslate(size.width * .5f - factor * bounds.center.x, size.height * .6f - factor * bounds.center.y)
+    })
+    onDrawWithContent {
+        if (forward) scale(-1f, 1f) { this@onDrawWithContent.drawContent() } else drawContent()
+        drawPath(path, ink)
+    }
+}
 
 enum class Glyph(val rounded: ImageVector, val outlined: ImageVector, val sharp: ImageVector) {
     Info(Icons.Rounded.Info, Icons.Outlined.Info, Icons.Sharp.Info),
@@ -98,8 +126,8 @@ enum class Glyph(val rounded: ImageVector, val outlined: ImageVector, val sharp:
     Pause(Icons.Rounded.Pause, Icons.Outlined.Pause, Icons.Sharp.Pause),
     SkipPrevious(Icons.Rounded.SkipPrevious, Icons.Outlined.SkipPrevious, Icons.Sharp.SkipPrevious),
     SkipNext(Icons.Rounded.SkipNext, Icons.Outlined.SkipNext, Icons.Sharp.SkipNext),
-    Replay5(Icons.Rounded.Replay5, Icons.Outlined.Replay5, Icons.Sharp.Replay5),
-    Forward5(Icons.Rounded.Forward5, Icons.Outlined.Forward5, Icons.Sharp.Forward5),
+    Replay5(Icons.Rounded.Replay, Icons.Outlined.Replay, Icons.Sharp.Replay),
+    Forward5(Icons.Rounded.Replay, Icons.Outlined.Replay, Icons.Sharp.Replay),
     Repeat(Icons.Rounded.Repeat, Icons.Outlined.Repeat, Icons.Sharp.Repeat),
     RepeatOne(Icons.Rounded.RepeatOne, Icons.Outlined.RepeatOne, Icons.Sharp.RepeatOne),
     RestartAlt(Icons.Rounded.RestartAlt, Icons.Outlined.RestartAlt, Icons.Sharp.RestartAlt),
@@ -115,6 +143,8 @@ fun StudioIcon(
 ) {
     val a = LocalAppearance.current
     val scheme = MaterialTheme.colorScheme
+    val ink = if (tint == scheme.onSurface) scheme.secondary else tint
+    val scaled = modifier.scale(a.iconScale / 100f)
     Icon(
         imageVector = when (a.iconStyle) {
             IconStyle.ROUNDED -> imageVector.rounded
@@ -123,30 +153,43 @@ fun StudioIcon(
         },
         contentDescription = contentDescription,
         // Only scale the glyph. The original touch target and disabled state stay intact.
-        modifier = modifier.scale(a.iconScale / 100f),
-        tint = if (tint == scheme.onSurface) scheme.secondary else tint
+        modifier = when (imageVector) {
+            Glyph.Replay5, Glyph.Forward5 -> scaled.seekLabel(imageVector == Glyph.Forward5, ink)
+            else -> scaled
+        },
+        tint = ink
     )
 }
 
 @Composable
 fun StudioActionButton(
-    enabled: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
-    modifier: Modifier,
+    modifier: Modifier = Modifier.size(44.dp),
+    style: ButtonStyle = LocalAppearance.current.buttonStyle,
+    playing: Boolean = false,
+    join: ButtonJoin? = null,
     content: @Composable () -> Unit
 ) {
     val a = LocalAppearance.current
     val scheme = MaterialTheme.colorScheme
-    val shape = studioButtonShape
-    val outline = a.buttonStyle == ButtonStyle.OUTLINE
+    if (a.liquidGlass) {
+        LiquidAction(onClick, modifier, enabled, androidx.compose.foundation.layout.PaddingValues(0.dp), style = style) {
+            content()
+        }
+        return
+    }
+    val source = remember { MutableInteractionSource() }
+    val shape = studioPressShape(source, playing, join)
+    val outline = style == ButtonStyle.OUTLINE
     FilledIconButton(
         enabled = enabled,
         onClick = onClick,
-        shape = shape,
+        shape = shape, interactionSource = source,
         modifier = if (outline) modifier.border(
             BorderStroke(1.5.dp, if (enabled) scheme.primary else scheme.outline), shape
         ) else modifier,
-        colors = when (a.buttonStyle) {
+        colors = when (style) {
             ButtonStyle.FILLED -> IconButtonDefaults.filledIconButtonColors()
             ButtonStyle.TONAL -> IconButtonDefaults.filledIconButtonColors(
                 containerColor = scheme.primaryContainer, contentColor = scheme.primary

@@ -6,6 +6,7 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -23,6 +24,11 @@ internal suspend fun OkHttpClient.catalogJson(
 
 internal suspend fun <T> OkHttpClient.catalogMetadata(
     request: Request, limit: Int, failure: (Response) -> IOException, parse: (String) -> T
+): T = boundedResponse(request, limit, failure) { parse(it.string()) }
+
+internal suspend fun <T> OkHttpClient.boundedResponse(
+    request: Request, limit: Int, failure: (Response) -> IOException = { IOException("HTTP ${it.code}") },
+    parse: (ResponseBody) -> T
 ): T = suspendCancellableCoroutine { continuation ->
     val call = newCall(request)
     continuation.invokeOnCancellation { call.cancel() }
@@ -35,7 +41,7 @@ internal suspend fun <T> OkHttpClient.catalogMetadata(
                     if (!it.isSuccessful) throw failure(it)
                     val body = it.body ?: throw IOException("Empty response")
                     if (body.source().request(limit + 1L)) throw IOException("Metadata too large")
-                    parse(body.string())
+                    parse(body)
                 }
             } catch (e: Exception) {
                 continuation.resumeWithException(e)

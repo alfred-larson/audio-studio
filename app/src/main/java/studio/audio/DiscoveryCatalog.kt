@@ -108,11 +108,6 @@ internal fun matchListing(seed: TasteSong, site: SearchSite, rows: List<SiteTrac
         ?: matchingRecording(seed, options.filterNot { it.first }.map { it.second }))?.listing
 }
 
-private val cloudStatus = Regex("""(?i)\bHTTP(?:/\d(?:\.\d)?)? (?:Error )?([45]\d\d)\b""")
-private val cloudNetworkFailure = Regex(
-    """(?i)timed? out|timeout|connection (?:reset|refused|aborted)|remote end closed|temporary failure|network is unreachable|unexpected eof|broken pipe"""
-)
-
 /** One cancellable retry for a public catalogue read. A refusal, an empty
  * result or a superseded query must not start another extractor process. */
 internal suspend fun <T : Any> soundCloudRequest(
@@ -126,9 +121,9 @@ internal suspend fun <T : Any> soundCloudRequest(
     fun classify(error: Exception): Exception {
         if (error is CancellationException || error is DiscoveryHttpError) return error
         val text = error.message.orEmpty()
-        val code = cloudStatus.find(text)?.groupValues?.get(1)?.toInt()
+        val code = mediaHttpStatus.find(text)?.groupValues?.get(1)?.toInt()
         if (code != null) return DiscoveryHttpError(code)
-        if (error !is IOException && cloudNetworkFailure.containsMatchIn(text)) {
+        if (error !is IOException && temporaryNetworkError.containsMatchIn(text)) {
             return IOException("SoundCloud network error")
         }
         return error
@@ -139,7 +134,7 @@ internal suspend fun <T : Any> soundCloudRequest(
         currentCoroutineContext().ensureActive()
         val error = classify(failure)
         val retry = when (error) {
-            is DiscoveryHttpError -> error.retrySeconds == null && error.code in listOf(408, 500, 502, 503, 504)
+            is DiscoveryHttpError -> error.retrySeconds == null && retryableStatus(error.code)
             is SSLHandshakeException -> false
             else -> error is IOException
         }

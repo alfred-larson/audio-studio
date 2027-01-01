@@ -16,7 +16,7 @@ internal val StudioProject.artCacheKey get() = "$libraryUri#$modified"
 
 internal val StudioProject.listeningFrames: Long
     get() = with(session) {
-        val clip = end - start
+        val clip = TrimSelection(this@listeningFrames.frames, start, end, removeInside).duration
         if (bypass) clip else params.outputFrames(clip) + if (keepTail) effectTail(params) else 0L
     }
 
@@ -35,10 +35,12 @@ internal fun StudioProject.playback(decodedFrames: Long, queueMode: RepeatMode?)
     // A decoder upgrade can change padding. Keep cuts in source time and
     // extend an untrimmed end to cover the full decoded source.
     val saved = if (decodedFrames == frames) session else decodeSession(
-        encodeSession(session.copy(end = if (session.end == frames) decodedFrames else session.end)),
+        encodeSession(session.copy(end = if (session.end == frames && session.start != session.end)
+            decodedFrames else session.end)),
         decodedFrames
     )
-    return if (queueMode == null) saved else saved.copy(cursor = saved.start, repeat = queueMode, track = libraryUri)
+    return if (queueMode == null) saved else saved.copy(cursor = if (saved.removeInside) 0L else saved.start,
+        repeat = queueMode, track = libraryUri)
 }
 
 /** Reconcile linked entries after a save, or after a restart between a

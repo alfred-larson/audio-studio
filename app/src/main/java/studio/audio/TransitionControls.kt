@@ -64,7 +64,7 @@ private fun TransitionDialog(vm: StudioViewModel, close: () -> Unit) {
     var mode by rememberSaveable { mutableStateOf(vm.transition) }
     var seconds by rememberSaveable { mutableIntStateOf(vm.crossfadeSeconds) }
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_track_transitions)) },
         text = {
@@ -74,7 +74,7 @@ private fun TransitionDialog(vm: StudioViewModel, close: () -> Unit) {
                         Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
                             .selectable(selected = option == mode, role = Role.RadioButton) { mode = option }
                             .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = option == mode, onClick = null)
+                            StudioChoiceMark(option == mode, radio = true)
                             Spacer(Modifier.width(13.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(option.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -90,7 +90,7 @@ private fun TransitionDialog(vm: StudioViewModel, close: () -> Unit) {
                 if (mode == TrackTransition.CROSSFADE) {
                     TransitionPreview(seconds)
                     Text(appText(R.string.ui_duration_s, seconds), fontWeight = FontWeight.SemiBold)
-                    Slider(value = seconds.toFloat(), onValueChange = { seconds = it.roundToInt() },
+                    StudioSlider(value = seconds.toFloat(), onValueChange = { seconds = it.roundToInt() },
                         valueRange = 1f..10f, steps = 8, modifier = Modifier.fillMaxWidth().semantics {
                             contentDescription = appText(R.string.ui_crossfade_duration_in_seconds)
                         })

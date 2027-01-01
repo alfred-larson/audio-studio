@@ -584,7 +584,7 @@
     <string name="ui_maximum_over_400_ms">"Максимум за 400 мс"</string>
     <string name="ui_mb">" МБ"</string>
     <string name="ui_measured_before_encoding_at_48_khz_with">"Измерение до кодирования · 48 кГц · True Peak 4×. После сжатия пики могут измениться."</string>
-    <string name="ui_measuring_selection">"Измеряю выбранный отрезок · %1$s %%"</string>
+    <string name="ui_measuring_selection">"Измеряю громкость"</string>
     <string name="ui_min">"%1$s мин"</string>
     <string name="ui_mine">"Мои"</string>
     <string name="ui_missing_from_source">"Нет в источнике · "</string>
@@ -1102,6 +1102,16 @@
     <string name="ui_translation_client_too_many_requests_try_again_later">"Слишком много запросов. Попробуйте позже."</string>
     <string name="ui_translation_controls_translation">"Перевод"</string>
     <string name="ui_trim_audio">"Обрезка аудио"</string>
+    <string name="ui_remove_inside">"Вырезать внутри"</string>
+    <string name="ui_remove_inside_help">"Раздвиньте ручки, чтобы вырезать фрагмент."</string>
+    <string name="ui_remove_inside_times">"Вырезано %1$s · Осталось %2$s"</string>
+    <string name="ui_match_splice">"Подобрать стык"</string>
+    <string name="ui_cut_removed">"Вырезано"</string>
+    <string name="ui_cut_kept">"Осталось"</string>
+    <string name="ui_loop_kept">"Повторять результат"</string>
+    <string name="ui_gap_duration">"Вырез · "</string>
+    <string name="ui_gap_silence">"Паузы у выреза"</string>
+    <string name="ui_splice_help">"«Тихие края» расширят вырез до 5 мс с каждой стороны. «Подобрать стык» найдёт близкие точки в обоих каналах в пределах 3 мс."</string>
     <string name="ui_trim_end">"Конец обрезки"</string>
     <string name="ui_trim_points_already_match">"Границы уже подходят."</string>
     <string name="ui_trim_silence">"Подрезать паузы"</string>

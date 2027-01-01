@@ -57,20 +57,20 @@ private fun ColumnScope.WebSettings(browser: WebBrowser) {
             style = MaterialTheme.typography.titleMedium)
         Text(appText(R.string.ui_paste_a_webdav_folder_address_for_example),
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        OutlinedTextField(
+        StudioTextField(
             value = address, onValueChange = { address = it.take(4096) },
             label = { Text(appText(R.string.ui_folder_address)) }, singleLine = true,
             placeholder = { Text("https://cloud.example/Music/") }, enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
+        StudioTextField(
             value = login, onValueChange = { login = it.take(255) }, label = { Text(appText(R.string.ui_username)) },
             singleLine = true, enabled = !busy,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
+        StudioTextField(
             value = key, onValueChange = { if (it.length <= 2048) key = it },
             label = { Text(appText(R.string.ui_app_password)) }, singleLine = true, enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -86,7 +86,7 @@ private fun ColumnScope.WebSettings(browser: WebBrowser) {
         Text(appText(R.string.ui_for_public_folders_leave_the_username_and),
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         browser.connectionError?.let { Text(it, color = colors.error) }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) StudioProgress(Modifier.fillMaxWidth())
         StudioButton(onClick = ::connect, enabled = valid, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (access == null) appText(R.string.ui_connect) else appText(R.string.ui_save))
         }
@@ -159,7 +159,7 @@ internal fun ColumnScope.WebLibrary(vm: StudioViewModel, play: (PlayRequest) -> 
         }
         result == null -> {
             Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            StudioProgress(Modifier.fillMaxWidth())
             Spacer(Modifier.weight(1f))
         }
         else -> LazyColumn(
@@ -208,7 +208,7 @@ private fun FolderScope(browser: WebBrowser, hideKeyboard: () -> Unit) {
     val nested = browser.includeChildren
     val reading = browser.readingChildren
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = nested, onClick = {
+        StudioChip(selected = nested, onClick = {
             hideKeyboard()
             if (nested) browser.currentOnly() else browser.browseChildren()
         }, label = { Text(appText(R.string.ui_include_subfolders)) }, leadingIcon = if (nested) ({
@@ -236,7 +236,7 @@ private fun FolderScope(browser: WebBrowser, hideKeyboard: () -> Unit) {
         }
     }
     if (!nested) return
-    if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (reading) StudioProgress(Modifier.fillMaxWidth())
     browser.childError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error) }
     if (index != null && (index.limited || index.skipped > 0)) {
         Text(buildString {

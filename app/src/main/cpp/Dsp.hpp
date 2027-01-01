@@ -9,6 +9,7 @@
 
 #include "SpeedSweep.hpp"
 #include "Orbit.hpp"
+#include "LiveTrim.hpp"
 
 namespace studio {
 
@@ -366,6 +367,8 @@ class Reader {
     const float* data = nullptr;
     int64_t start = 0;
     int64_t end = 0;
+    int64_t cutAt = 0;
+    int64_t cutFrames = 0;
     double head = 0.0;
     double previous = 0.0;
     int age = 0;
@@ -375,7 +378,10 @@ class Reader {
     bool hasPrevious = false;
 
     inline const float* frameData(int64_t frame) const {
-        return data + (reverse ? end - 1 - (frame - start) : frame) * 2;
+        // Reverse the retained sequence, not each side of the edit separately.
+        int64_t source = reverse ? end - 1 - (frame - start) : frame;
+        if (source >= cutAt) source += cutFrames;
+        return data + source * 2;
     }
 
     inline Stereo at(int64_t index) const {
@@ -416,12 +422,23 @@ class Reader {
         double left = 0.0;
         double right = 0.0;
 
+        // A sinc kernel spanning the join must map every tap separately.
+        // Otherwise samples from the removed interval bleed into the output.
         if (!reverse && first >= start && first + TAPS <= end) {
-            const float* source = data + first * 2;
-            for (int k = 0; k < TAPS; ++k) {
-                left += source[k * 2] * kernel[k];
-                right += source[k * 2 + 1] * kernel[k];
-            }
+            // Keep the same float products and accumulation order as the
+            // contiguous path, including the few kernels straddling a cut.
+            const auto accumulate = [&](int begin, int limit) {
+                const float* source = frameData(first + begin);
+                for (int k = begin; k < limit; ++k, source += 2) {
+                    left += source[0] * kernel[k];
+                    right += source[1] * kernel[k];
+                }
+            };
+            if (first < cutAt && first + TAPS > cutAt) {
+                const int split = static_cast<int>(cutAt - first);
+                accumulate(0, split);
+                accumulate(split, TAPS);
+            } else accumulate(0, TAPS);
         } else {
             for (int k = 0; k < TAPS; ++k) {
                 const Stereo s = at(first + k);
@@ -548,10 +565,12 @@ public:
     bool independent = false;
     bool reverse = false;
 
-    void setup(const float* source, int64_t a, int64_t b) {
+    void setup(const float* source, int64_t a, int64_t b, int64_t join = 0, int64_t skip = 0) {
         data = source;
         start = a;
         end = b;
+        cutAt = join;
+        cutFrames = skip;
     }
 
     void reset() {
@@ -559,6 +578,11 @@ public:
         hasPrevious = false;
         head = previous = 0.0;
         age = 0;
+    }
+
+    void shift(int64_t frames) {
+        head += frames;
+        previous += frames;
     }
 
     inline Stereo read(double position, double speed, double pitchRatio) {
@@ -609,6 +633,8 @@ class Engine {
     bool growing = false;
     int64_t start = 0;
     int64_t end = 0;
+    int64_t cutAt = 0;
+    int64_t cutFrames = 0;
     bool loop = false;
     int64_t tailFrames = 0;
     int64_t tailPosition = 0;
@@ -648,6 +674,7 @@ public:
     double position = 0;
     double peak = 0;
     bool finished = false;
+    uint64_t loopIteration = 0;
 
     Engine(const float* source, int64_t frames) :
         data(source), total(frames), end(frames) {
@@ -659,8 +686,8 @@ public:
     void remap(const float* source, int64_t frames) {
         data = source;
         total = frames;
-        reader.setup(data, start, end);
-        oldReader.setup(data, start, end);
+        reader.setup(data, start, end, cutAt, cutFrames);
+        oldReader.setup(data, start, end, cutAt, cutFrames);
     }
 
     bool canFinish() const { return configured && !finished && !loop && !growing; }
@@ -678,24 +705,45 @@ public:
         return growing && (reader.reverse || end - position < 2 * outputFrames + 6144);
     }
 
-    void configure(
+    LiveTrim configure(
         const Params& p,
         int64_t a,
         int64_t b,
         bool repeating,
         int64_t tail,
         bool immediate,
-        bool moreInput = false
+        bool moreInput = false,
+        int64_t join = 0,
+        int64_t skip = 0,
+        int64_t heard = -1,
+        bool queuedLoop = false
     ) {
         immediate = immediate || !configured;
         const int64_t previousEnd = end;
-        const bool cropChanged = start != a || (end != b && !(growing && b > end));
+        const bool cropChanged = start != a || (end != b && !(growing && b > end)) ||
+            cutAt != join || cutFrames != skip;
+        const TrimWindow before {start, end, cutAt, cutFrames, reader.reverse};
         growing = moreInput;
 
         start = std::clamp<int64_t>(a, 0, total - 1);
         end = std::clamp<int64_t>(b, start + 1, total);
+        cutAt = std::clamp<int64_t>(join, 0, end);
+        cutFrames = std::clamp<int64_t>(skip, 0, total - end);
         loop = repeating;
         tailFrames = std::max<int64_t>(0, tail);
+        const bool reverse = p[78] > .5;
+        const bool live = cropChanged && heard >= 0 && !immediate;
+        LiveTrim edit;
+        if (live) {
+            edit = before.changeTo({start, end, cutAt, cutFrames, reverse}, heard, position,
+                tailPosition > 0, queuedLoop);
+            if (edit.extend) finished = false;
+            // Keep the fractional cursor, overlapping pitch grains and the
+            // entire effects chain when only the timeline origin moved.
+            position += edit.shift;
+            reader.shift(edit.shift);
+            oldReader.shift(edit.shift);
+        }
 
         const double speed = clamp(p[0], 0.25, 2.0);
         const double pitchRatio = p[2] > 0.5
@@ -705,7 +753,7 @@ public:
         if (curve.enabled && p[87] > .5) curve.path.build(p.data() + 89, p[88], p[86] > .5, curve.mean);
         const bool sweepChanged = !(sweep.curve == curve);
         if (curve.enabled) {
-            if (sweepChanged || immediate || cropChanged) {
+            if (sweepChanged || immediate || (cropChanged && (!live || edit.shift || before.start != start))) {
                 sweep.reset(curve, position - start, end - start);
                 sweepFrom = lastSpeed;
                 speedFade = (immediate || cropChanged) ? 0 : 1200;
@@ -722,7 +770,6 @@ public:
             (curve.enabled && curve.span != 0.) ||
             std::abs(pitchRatio - (curve.enabled ? curve.mean : speed)) > 1e-7);
         const int algorithm = std::clamp(static_cast<int>(p[3]), 0, 2);
-        const bool reverse = p[78] > .5;
 
         if (reader.algorithm != algorithm || reader.independent != stretch || reader.reverse != reverse) {
             if (!immediate) {
@@ -737,8 +784,8 @@ public:
             reader.reverse = reverse;
         }
 
-        reader.setup(data, start, end);
-        oldReader.setup(data, start, end);
+        reader.setup(data, start, end, cutAt, cutFrames);
+        oldReader.setup(data, start, end, cutAt, cutFrames);
 
         auto set = [&](int i, double value) { controls[i].set(value, immediate); };
 
@@ -840,11 +887,13 @@ public:
         if (immediate) lastSpeed = curve.enabled ? sweep.speed() : speed;
         configured = true;
 
-        if (position < start || (cropChanged && position >= end)) seek(start);
-        else if (cropChanged) {
+        if (edit.seek >= 0) seek(edit.seek);
+        else if (position < start || (cropChanged && position >= end)) seek(start);
+        else if (cropChanged && !live) {
             reader.reset();
             readerFade = 0;
         }
+        return edit;
     }
 
     void seek(int64_t frame) {
@@ -913,6 +962,7 @@ public:
             bool atEnd = moving && !speedFade ? sweep.time >= sweep.duration - 1e-7 : position >= end - 1e-7;
             if (atEnd) {
                 if (loop) {
+                    ++loopIteration;
                     if (moving) {
                         // Start each repeat with the same phase and sample count.
                         position = start;

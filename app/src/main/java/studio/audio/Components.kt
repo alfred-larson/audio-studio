@@ -1,12 +1,15 @@
 package studio.audio
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,9 +17,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -28,15 +35,21 @@ fun StudioButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+    style: ButtonStyle = LocalAppearance.current.buttonStyle,
+    join: ButtonJoin? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val style = LocalAppearance.current.buttonStyle
+    if (LocalAppearance.current.liquidGlass) {
+        LiquidAction(onClick, modifier, enabled, contentPadding, style = style, content = content)
+        return
+    }
+    val source = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        shape = studioButtonShape,
+        shape = studioPressShape(source, join = join), interactionSource = source,
         contentPadding = contentPadding,
         colors = when (style) {
             ButtonStyle.FILLED -> ButtonDefaults.buttonColors()
@@ -94,7 +107,13 @@ fun SectionTitle(title: String, subtitle: String? = null, icon: Glyph? = null) {
 
 @Composable
 internal fun SectionIcon(icon: Glyph) {
-    StudioIcon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+    val c = MaterialTheme.colorScheme
+    if (LocalAppearance.current.expressive) {
+        Box(Modifier.size(34.dp).background(c.primaryContainer, MaterialTheme.shapes.small),
+            contentAlignment = Alignment.Center) {
+            StudioIcon(icon, null, Modifier.size(21.dp), tint = c.primary)
+        }
+    } else StudioIcon(icon, null, Modifier.size(22.dp), tint = c.primary)
     Spacer(Modifier.width(12.dp))
 }
 
@@ -102,6 +121,25 @@ internal fun SectionIcon(icon: Glyph) {
 fun RowScope.EffectHeading(title: String, icon: Glyph) {
     SectionIcon(icon)
     Text(title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+internal fun SectionReveal(open: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val a = LocalAppearance.current
+    val duration = a.duration(210)
+    if (duration == 0) {
+        if (open) Column(content = content)
+        return
+    }
+    // Keep the content present through collapse. Resizing an empty shell
+    // would drop its graph and sliders on the first frame of the animation.
+    val spec = if (a.expressive) MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.IntSize>()
+        else tween(duration)
+    AnimatedVisibility(
+        visible = open,
+        enter = expandVertically(spec, expandFrom = Alignment.Top),
+        exit = shrinkVertically(spec, shrinkTowards = Alignment.Top)
+    ) { Column(content = content) }
 }
 
 @Composable
@@ -116,7 +154,6 @@ fun ExpandableSection(
     var open by (expanded ?: local)
     val haptic = rememberPixelHaptics()
 
-    val duration = LocalAppearance.current.duration(210)
     Surface(
         modifier = Modifier.fillMaxWidth().studioGlass(),
         color = studioPanelColor,
@@ -126,7 +163,7 @@ fun ExpandableSection(
         shadowElevation = 0.dp,
         border = studioPanelBorder
     ) {
-        Column(if (duration > 0) Modifier.animateContentSize(tween(duration)) else Modifier) {
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -140,15 +177,10 @@ fun ExpandableSection(
             ) {
                 EffectHeading(title, icon)
 
-                StudioIcon(
-                    imageVector = if (open) Glyph.Remove else Glyph.Add,
-                    contentDescription = if (open) appText(R.string.ui_collapse) else appText(R.string.ui_expand),
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(20.dp)
-                )
+                ExpansionIndicator(open)
             }
 
-            if (open) {
+            SectionReveal(open) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Column(
@@ -172,17 +204,7 @@ fun ToggleRow(title: String, checked: Boolean, icon: Glyph? = null, onChange: (B
         if (icon != null) SectionIcon(icon)
         Text(text = title, modifier = Modifier.weight(1f), fontSize = 14.sp)
 
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedBorderColor = MaterialTheme.colorScheme.outline
-            )
-        )
+        StudioSwitch(checked, onChange)
     }
 }
 
@@ -224,13 +246,13 @@ fun NumberDialog(
     val parsed = text.replace(',', '.').toDoubleOrNull()
     val valid = parsed != null && parsed.isFinite() && parsed >= min && parsed <= max
 
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(title) },
         text = {
             Column {
-                OutlinedTextField(
+                StudioTextField(
                     value = text,
                     onValueChange = { text = it },
                     singleLine = true,
@@ -304,21 +326,11 @@ fun AudioSlider(control: Control, value: Double, finished: () -> Unit = {}, onCh
         ) {
             Text(text = control.title, fontSize = 14.sp, modifier = Modifier.weight(1f))
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = MaterialTheme.shapes.extraSmall,
-                modifier = Modifier.clickable { editing = true }
-            ) {
-                Text(
-                    text = "$display ${control.unit}",
-                    fontFamily = LocalNumericFont.current,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                )
-            }
+            ParameterValue(control, display) { editing = true }
         }
 
-        Slider(
+        StudioSlider(
+            parameter = control.id,
             value = value.toFloat().coerceIn(control.min.toFloat(), control.max.toFloat()),
             onValueChange = { raw ->
                 val rounded = (
@@ -335,12 +347,7 @@ fun AudioSlider(control: Control, value: Double, finished: () -> Unit = {}, onCh
                 finished()
             },
             valueRange = control.min.toFloat()..control.max.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.outline
-            ),
-            modifier = Modifier.fillMaxWidth().height(42.dp)
+            modifier = Modifier.fillMaxWidth().height(42.dp).semantics { contentDescription = control.title }
         )
     }
 
@@ -359,6 +366,37 @@ fun AudioSlider(control: Control, value: Double, finished: () -> Unit = {}, onCh
                 editing = false
             }
         )
+    }
+}
+
+@Composable
+private fun ParameterValue(control: Control, display: String, edit: () -> Unit) {
+    val a = LocalAppearance.current
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.labelMedium.copy(fontFamily = LocalNumericFont.current,
+        fontSize = 12.sp, fontFeatureSettings = "tnum")
+    val unit = control.unit
+    val measurer = LocalStudioMeasurer.current
+    val density = LocalDensity.current
+    // Keep the tap target and the label still while dragging through zero.
+    val width = remember(control, unit, style, measurer, density) {
+        val longest = maxOf(control.min.absoluteValue, control.max.absoluteValue)
+        val digits = formatted(longest, control.step)
+        val sign = if (control.min < 0) "-" else ""
+        val sample = sign + digits.map { if (it.isDigit()) '8' else it }.joinToString("") + " " + unit
+        val pixels = measurer.measure(sample.trimEnd(), style, softWrap = false).size.width
+        with(density) { (pixels + 2).toDp() }
+    }
+    val glass = a.liquidGlass
+    val badge = if (glass) Modifier.insetGlass(colors.surface.copy(.42f), a.buttonRadius.dp) else Modifier
+    Surface(
+        modifier = badge.clickable(role = Role.Button, onClick = edit),
+        color = if (glass) Color.Transparent else if (a.expressive) colors.primaryContainer else colors.surfaceVariant,
+        contentColor = colors.onSurface,
+        shape = if (glass || a.expressive) studioButtonShape else MaterialTheme.shapes.extraSmall
+    ) {
+        Text("$display $unit".trimEnd(), Modifier.padding(horizontal = 10.dp, vertical = 7.dp).widthIn(min = width),
+            style = style, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
     }
 }
 
@@ -385,22 +423,35 @@ fun ControlGroup(vm: StudioViewModel, controls: List<Control>) {
 fun ChoiceRow(
     choices: List<String>,
     selected: String? = null,
+    scrollable: Boolean = selected == null,
     onSelect: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val buttonStyle = LocalAppearance.current.buttonStyle
+    val appearance = LocalAppearance.current
+    val buttonStyle = appearance.buttonStyle
     val filled = buttonStyle == ButtonStyle.FILLED
     val outline = buttonStyle == ButtonStyle.OUTLINE
     @Composable
     fun Chip(title: String) {
+        if (LocalAppearance.current.liquidGlass) {
+            LiquidAction({ onSelect(title) }, Modifier, true, PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                selected = title == selected) {
+                Text(title, fontSize = 13.sp)
+            }
+            return
+        }
+        val source = remember { MutableInteractionSource() }
         FilterChip(
             selected = title == selected,
             onClick = { onSelect(title) },
             label = { Text(text = title, fontSize = 13.sp) },
-            shape = studioButtonShape,
-            border = if (title == selected && outline) BorderStroke(1.5.dp, scheme.primary)
+            shape = studioPressShape(source), interactionSource = source,
+            border = if (appearance.expressive && !outline) null
+                else if (title == selected && outline) BorderStroke(1.5.dp, scheme.primary)
                 else if (title == selected) null else BorderStroke(1.dp, scheme.outline),
             colors = FilterChipDefaults.filterChipColors(
+                containerColor = if (appearance.expressive && !outline) scheme.primaryContainer else Color.Transparent,
+                labelColor = if (appearance.expressive) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
                 selectedContainerColor = if (filled) scheme.primary else if (outline) {
                     scheme.primary.copy(alpha = .08f)
                 } else scheme.primaryContainer,
@@ -410,7 +461,7 @@ fun ChoiceRow(
     }
 
     val row = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-    if (selected == null) {
+    if (scrollable) {
         LazyRow(row, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(choices, key = { it }) { Chip(it) }
         }
@@ -441,7 +492,7 @@ fun Selection(
                 Text(value)
             }
 
-            DropdownMenu(
+            StudioMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
                 containerColor = MaterialTheme.colorScheme.surface

@@ -69,7 +69,8 @@ class BackdropTest {
 
     @Test fun whitePixelStarsKeepTheirOwnGridAndCrossTheViewport() {
         val style = ParticleStyle.PIXELS
-        check(style.rgb(true) == 0xffffff && style.rgb(false) == 0xffffff)
+        check(style.rgb(StudioLook.LAVENDER.palette(true)) == 0xffffff &&
+            style.rgb(StudioLook.LAVENDER.palette(false)) == 0xffffff)
         val field = ParticlePhysics(style, Random(2))
         val n = field.count(250)
         val radii = field.particles.take(n).map { it.radius }
@@ -109,6 +110,63 @@ class BackdropTest {
                 check((abs(x) < PixelStar.row(frame, y)) == (abs(y) < PixelStar.row(frame, x)))
             }
         }
+    }
+
+    @Test fun snowCrystalsRetainTheirBranchPatternAndOpacityAsTheyTurn() {
+        val field = ParticlePhysics(ParticleStyle.SNOW, Random(45))
+        val crystals = field.particles.filter { it.crystal >= 0 }
+        check(crystals.map { it.crystal }.toSet() == (0 until SnowCrystals.COUNT).toSet())
+        val regular = field.particles.take(field.count(100)).filter { it.crystal >= 0 }
+        check(regular.map { it.crystal }.toSet().size == SnowCrystals.COUNT)
+        check(SnowPlane.entries.all { plane -> regular.count { it.plane == plane } >= 3 })
+        check(crystals.all { it.alpha + .075f <= 1f })
+        check(crystals.all { it.radius < 10f })
+        val groups = SnowPlane.entries.map { z -> crystals.filter { it.plane == z } }
+        check(groups.zipWithNext().all { (further, closer) ->
+            further.maxOf { it.radius } < closer.minOf { it.radius }
+        })
+        for (i in 0..2048) {
+            val angle = (2 * PI * i / 2048).toFloat()
+            for (p in crystals) {
+                val encoded = SnowCrystals.pose(p.crystal, angle, p.alpha)
+                val step = encoded.toInt()
+                check(step % 8 == p.crystal && step / 8 == i % 2048)
+                check(abs((encoded - step) * 2f - p.alpha) < .0011f)
+            }
+        }
+    }
+
+    @Test fun scrollingSnowOutOfViewAndBackPreservesItsPosition() {
+        val field = ParticlePhysics(ParticleStyle.SNOW, Random(141))
+        val n = field.count(250)
+        val start = field.particles.take(n).map { it.x to it.y }
+        for (scroll in listOf(0f, -8300f, 5000f, 0f)) {
+            field.advance(0f, 320f, 720f, n, scrollDp = scroll, frameSeconds = 2f)
+        }
+        start.forEachIndexed { index, (x, y) ->
+            val p = field.particles[index]
+            check(abs(x - p.x) < .00001f && abs(y - p.y) < .00001f)
+        }
+    }
+
+    @Test fun allThreeSnowPlanesShiftWithTheScreenEvenAtZeroFallSpeed() {
+        val field = ParticlePhysics(ParticleStyle.SNOW, Random(158))
+        val n = field.count(100)
+        val visible = field.particles.take(n)
+        check(visible.filter { it.crystal >= 0 }.map { it.plane }.toSet() == SnowPlane.entries.toSet())
+        for (p in visible) { p.x = .5f; p.y = .5f }
+        val right = ScreenGravity.from(-8f, 6f, 0f, Surface.ROTATION_0)
+        fun advance(g: ScreenGravity, y: Float, frames: Int) {
+            repeat(frames) { field.advance(0f, 360f, 800f, n, g, y, 1f / frames) }
+        }
+        advance(ScreenGravity.Upright, -150f, 60)
+        advance(right, -250f, 120)
+        for (p in visible) {
+            check(abs(360f * (p.x - .5f) - p.plane.tilt) < .01f)
+            check(abs(800f * (p.y - .5f) + 100f * p.plane.scroll) < .01f)
+        }
+        advance(ScreenGravity.Upright, -150f, 60)
+        check(visible.all { abs(it.x - .5f) < .00001f && abs(it.y - .5f) < .00001f })
     }
 
     @Test fun snowAndBubblesReactInOppositeDirections() {

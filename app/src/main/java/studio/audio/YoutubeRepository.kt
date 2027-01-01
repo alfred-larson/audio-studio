@@ -15,6 +15,8 @@ import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLResponse
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,8 +30,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Request
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -37,6 +38,7 @@ class YoutubeRepository(private val context: Context) {
 
     private val engine = YoutubeDL.getInstance()
     private val initMutex = Mutex()
+    private val artworkHttp by lazy { catalogHttp().newBuilder().callTimeout(2600, TimeUnit.MILLISECONDS).build() }
     private val catalog by lazy { YoutubeMusicMetadata() }
     internal val dates by lazy { YoutubeDates { catalog.publishedOn(it) } }
 
@@ -67,9 +69,9 @@ class YoutubeRepository(private val context: Context) {
             addOption("--no-warnings")
             addOption("--cache-dir", File(context.cacheDir, "yt-dlp").absolutePath)
             addOption("--socket-timeout", "8")
-            addOption("--retries", "1")
+            addOption("--retries", "2")
             addOption("--extractor-retries", "1")
-            addOption("--fragment-retries", "1")
+            addOption("--fragment-retries", "3")
         }
     }
 
@@ -220,13 +222,15 @@ class YoutubeRepository(private val context: Context) {
 
     internal suspend fun stream(track: OnlineTrack): OnlineStream = withContext(Dispatchers.IO) {
         val response = awaitYoutube(waitMs = if (track is SiteTrack) 38_000L else 24_000L, site = track.site) {
-            audioRequest(track, preview = true) {
-                addOption("--skip-download")
-                if (track is YoutubeTrack) {
-                    addOption("-f", "bestaudio[protocol=https]/best[protocol=https][height<=360]")
-                    addOption("-S", AUDIO_ORDER)
+            mediaTransfer {
+                audioRequest(track, preview = true) {
+                    addOption("--skip-download")
+                    if (track is YoutubeTrack) {
+                        addOption("-f", "bestaudio[protocol=https]/bestaudio[protocol^=m3u8]/best[protocol=https][height<=360]")
+                        addOption("-S", AUDIO_ORDER)
+                    }
+                    addOption("--dump-single-json")
                 }
-                addOption("--dump-single-json")
             }
         }
         selectedStream(track, JSONObject(response.out))
@@ -263,53 +267,16 @@ class YoutubeRepository(private val context: Context) {
 
         for (url in candidates) {
             currentCoroutineContext().ensureActive()
-            val connection = try {
-                (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 2500
-                    readTimeout = 2500
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
-                }
-            } catch (_: Exception) {
-                continue
-            }
-
             try {
-                if (connection.responseCode !in 200..299) continue
-
-                if (connection.contentLengthLong > 1_048_576) continue
-                connection.inputStream.use { input ->
-                    cover.outputStream().use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var size = 0
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            size += n
-                            require(size <= 1_048_576)
-                            output.write(buffer, 0, n)
-                        }
-                    }
-                }
-
-                if (cover.length() > 1500) {
-                    val magic = cover.inputStream().use { stream ->
-                        ByteArray(2).also { bytes -> stream.read(bytes) }
-                    }
-
-                    if (magic[0] == 0xFF.toByte() && magic[1] == 0xD8.toByte() &&
-                        prepareYoutubeCover(cover)) return cover
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                // пробуем следующий адрес
-            } finally {
-                connection.disconnect()
+                val request = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Android)").build()
+                val jpeg = artworkHttp.boundedResponse(request, 1_048_576) { it.bytes() }
+                if (jpeg.size <= 1500 || jpeg[0] != 0xff.toByte() || jpeg[1] != 0xd8.toByte()) continue
+                cover.writeBytes(jpeg)
+                if (prepareYoutubeCover(cover)) return cover
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
             }
         }
-
         cover.delete()
         return null
     }
@@ -353,9 +320,22 @@ class YoutubeRepository(private val context: Context) {
         directory.deleteRecursively()
         require(directory.mkdirs()) { appText(R.string.ui_couldnt_create_a_temporary_folder) }
 
+        // Begin the optional artwork request only when the media transfer starts.
+        // Overlap it with the download without delaying the first audio byte.
+        val artwork = async(start = CoroutineStart.LAZY) {
+            withTimeoutOrNull(5_000L) {
+                when (track) {
+                    is YoutubeTrack -> fetchCover(track, directory)
+                    is SiteTrack -> siteCover(track, directory)
+                }
+            }
+        }
         awaitYoutube(directory, waitMs = if (track is SiteTrack) 45_000L else 24_000L, site = track.site) {
-            val transfer: suspend () -> Unit = {
-                audioRequest(track, preview = false, progress = { progress(appText(R.string.ui_youtube_repository_downloading_audio), it) }) {
+            mediaTransfer(directory, { progress(appText(R.string.ui_refreshing_link), null) }) {
+                audioRequest(track, preview = false, progress = {
+                    artwork.start()
+                    progress(appText(R.string.ui_youtube_repository_downloading_audio), it)
+                }) {
                     addOption("--no-mtime")
                     addOption("--fixup", "never")
                     addOption("--max-filesize", "512M")
@@ -369,20 +349,14 @@ class YoutubeRepository(private val context: Context) {
                     addOption("-o", File(directory, "raw.%(ext)s").absolutePath)
                 }
             }
-            if (track is YoutubeTrack) youtubeTransfer(directory, {
-                progress(appText(R.string.ui_refreshing_link), null)
-            }, run = transfer) else transfer()
         }
         val source = directory.listFiles()?.firstOrNull {
             it.nameWithoutExtension == "raw" && it.length() in 1..536_870_912L &&
                 it.extension.lowercase() in setOf("m4a", "webm", "opus", "ogg", "aac", "mp3", "mp4", "flac", "alac", "wav", "aiff", "aif")
         } ?: error(appText(R.string.ui_couldnt_retrieve_audio_the_maximum_file_size))
 
-        progress(appText(R.string.ui_downloading_artwork), null)
-        val cover = when (track) {
-            is YoutubeTrack -> fetchCover(track, directory)
-            is SiteTrack -> siteCover(track, directory)
-        }
+        if (!artwork.isCompleted) progress(appText(R.string.ui_downloading_artwork), null)
+        val cover = artwork.await()
         val result = saveOriginal(source, track, cover, progress)
         source.delete()
         cover?.delete()

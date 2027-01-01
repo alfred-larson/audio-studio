@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -33,19 +35,31 @@ internal fun CatalogSources(vm: StudioViewModel, text: String, show: () -> Unit 
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth.value / LocalDensity.current.fontScale
+        val expressive = LocalAppearance.current.expressive
+        val gap = if (expressive) ListItemDefaults.SegmentedGap else 7.dp
         val columns = when {
             width >= 744f -> 4
-            width >= 368f -> 2
+            width >= 368f || (expressive && width >= 312f) -> 2
             else -> 1
         }
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
             for (start in entries.indices step columns) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (i in start until start + columns) {
                         val (title, icon) = entries[i]
+                        val outer = MaterialTheme.shapes.medium
+                        val shape = if (expressive) {
+                            val inner = CornerSize(minOf(4, LocalAppearance.current.radius).dp)
+                            RoundedCornerShape(
+                                if (i == 0) outer.topStart else inner,
+                                if (i == columns - 1) outer.topEnd else inner,
+                                if (i == entries.lastIndex) outer.bottomEnd else inner,
+                                if (i == entries.size - columns) outer.bottomStart else inner
+                            )
+                        } else outer
                         Row(
-                            Modifier.weight(1f).fillMaxHeight().heightIn(min = 50.dp).clip(MaterialTheme.shapes.medium)
-                                .background(colors.secondaryContainer.copy(alpha = .64f))
+                            Modifier.weight(1f).fillMaxHeight().heightIn(min = if (expressive) 56.dp else 50.dp).clip(shape)
+                                .studioFill(if (expressive) colors.surfaceContainerHigh else colors.secondaryContainer.copy(alpha = .64f))
                                 .clickable {
                                     keyboard?.hide()
                                     vm.leaveSources()
@@ -57,12 +71,14 @@ internal fun CatalogSources(vm: StudioViewModel, text: String, show: () -> Unit 
                                     }
                                     show()
                                 }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                .padding(horizontal = if (expressive) 10.dp else 12.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (expressive) 6.dp else 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             StudioIcon(icon, null, Modifier.size(21.dp), colors.primary)
-                            Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp,
+                            if (expressive && columns > 1 && (i != 1 || vm.server.access == null)) {
+                                FittedLabel(title, Modifier.weight(1f), maximum = 14.sp, minimum = 12.sp)
+                            } else Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -106,14 +122,14 @@ private fun ColumnScope.ServerSettings(server: ServerBrowser) {
             style = MaterialTheme.typography.titleMedium)
         Text(appText(R.string.ui_for_navidrome_and_other_opensubsonic_servers_with),
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        OutlinedTextField(
+        StudioTextField(
             value = address, onValueChange = { address = it.take(1024) },
             label = { Text(appText(R.string.ui_server_address)) }, singleLine = true,
             placeholder = { Text("https://music.example") }, enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
+        StudioTextField(
             value = key, onValueChange = { if (it.length <= 512) key = it },
             label = { Text(appText(R.string.ui_api_key)) }, singleLine = true, enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -129,7 +145,7 @@ private fun ColumnScope.ServerSettings(server: ServerBrowser) {
         Text(appText(R.string.ui_check_the_address_before_connecting_the_key),
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         server.connectionError?.let { Text(it, color = colors.error, fontSize = 14.sp) }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) StudioProgress(Modifier.fillMaxWidth())
         StudioButton(onClick = ::connect, enabled = valid, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (access == null) appText(R.string.ui_connect) else appText(R.string.ui_update_connection))
         }
@@ -170,7 +186,8 @@ private fun ColumnScope.JellySettings(server: ServerBrowser) {
                 Text(appText(R.string.ui_enter_the_code_on, challenge.host), style = MaterialTheme.typography.titleMedium)
                 Text(challenge.code,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
-                        .clip(MaterialTheme.shapes.large).background(colors.secondaryContainer)
+                        .clip(MaterialTheme.shapes.large).studioFill(colors.secondaryContainer,
+                            radius = LocalAppearance.current.radius.dp)
                         .padding(horizontal = 22.dp, vertical = 12.dp),
                     fontSize = 30.sp, letterSpacing = 4.sp, color = colors.onSecondaryContainer,
                     maxLines = 1)
@@ -183,7 +200,7 @@ private fun ColumnScope.JellySettings(server: ServerBrowser) {
                 Text(appText(R.string.ui_your_jellyfin_library), style = MaterialTheme.typography.titleMedium)
                 Text(appText(R.string.ui_sign_in_with_quick_connect_listening_and),
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                OutlinedTextField(
+                StudioTextField(
                     value = address, onValueChange = { address = it.take(1024) },
                     label = { Text(appText(R.string.ui_jellyfin_address)) }, singleLine = true,
                     placeholder = { Text("https://music.example") }, enabled = !busy,
@@ -196,7 +213,7 @@ private fun ColumnScope.JellySettings(server: ServerBrowser) {
             }
         }
         server.connectionError?.let { Text(it, color = colors.error, fontSize = 14.sp) }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) StudioProgress(Modifier.fillMaxWidth())
         if (access == null) {
             StudioButton(
                 onClick = { if (challenge == null) begin() else server.authorize() },
@@ -271,7 +288,7 @@ internal fun ColumnScope.PersonalLibrary(
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (tab in ServerSection.entries) {
-                        FilterChip(
+                        StudioChip(
                             selected = section == tab,
                             onClick = { keyboard?.hide(); server.select(tab) },
                             label = { Text(tab.title, maxLines = 1) },
@@ -316,7 +333,7 @@ internal fun ColumnScope.PersonalLibrary(
             }
         }
         when {
-            loading -> item("busy") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp)) }
+            loading -> item("busy") { StudioProgress(Modifier.fillMaxWidth().padding(vertical = 12.dp)) }
             error != null -> item("error") {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = colors.error)
                 TextButton(onClick = ::more) { Text(appText(R.string.ui_try_again)) }

@@ -1,4 +1,6 @@
 import json
+from http.client import IncompleteRead
+from ssl import SSLError
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -50,10 +52,18 @@ class StudioBandcampTrackIE(InfoExtractor):
                             or target.port not in (None, 443) or target.username is not None):
                         raise ExtractorError('Bandcamp track unavailable', expected=True)
         except HTTPError as error:
+            error.close()
             raise ExtractorError(f'Bandcamp HTTP Error {error.code}', expected=True) from None
         except TimeoutError:
             raise ExtractorError('Bandcamp timeout', expected=True) from None
-        except (URLError, OSError, ValueError):
+        except (URLError, OSError, IncompleteRead) as error:
+            cause = getattr(error, 'reason', error)
+            if isinstance(cause, SSLError):
+                raise ExtractorError('Bandcamp certificate verification failed', expected=True) from None
+            if isinstance(cause, TimeoutError):
+                raise ExtractorError('Bandcamp timeout', expected=True) from None
+            raise ExtractorError('Bandcamp connection failed', expected=True) from None
+        except ValueError:
             raise ExtractorError('Bandcamp track unavailable', expected=True) from None
 
         return {

@@ -3,7 +3,7 @@ package studio.audio
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,7 +50,7 @@ internal fun SitePaging(attempt: SiteLookup.Attempt, list: LazyListState) {
 
 internal fun LazyListScope.siteGroup(
     attempt: SiteLookup.Attempt, compact: Boolean, expand: (SearchSite) -> Unit,
-    row: @Composable (SiteTrack) -> Unit
+    row: @Composable (SiteTrack, Int, Int) -> Unit
 ) {
     val reply = attempt.reply
     val site = attempt.site
@@ -58,9 +58,9 @@ internal fun LazyListScope.siteGroup(
     item("title/$site") {
         SiteTitle(site.label, if (more) ({ expand(site) }) else null)
     }
-    items(if (compact) reply.rows.take(SITE_PREVIEW_COUNT) else reply.rows,
-        key = { it.key }, contentType = { "site-track" }) { track ->
-        row(track)
+    val tracks = if (compact) reply.rows.take(SITE_PREVIEW_COUNT) else reply.rows
+    itemsIndexed(tracks, key = { _, track -> track.key }, contentType = { _, _ -> "site-track" }) { i, track ->
+        row(track, i, tracks.size)
     }
     if (!more && (reply.loading || reply.issue != null || reply.rows.isEmpty())) item("status/$site") {
         when {
@@ -85,7 +85,7 @@ internal fun LazyListScope.siteGroup(
 @Composable
 internal fun SiteProgress(cancel: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        LinearProgressIndicator(Modifier.weight(1f))
+        StudioProgress(Modifier.weight(1f))
         TextButton(onClick = cancel) { Text(appText(R.string.ui_cancel)) }
     }
 }

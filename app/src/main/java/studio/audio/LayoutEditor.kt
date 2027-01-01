@@ -97,7 +97,7 @@ internal fun LayoutEditor(vm: StudioViewModel, initial: LayoutZone) {
                                 Spacer(Modifier.width(6.dp))
                                 StudioIcon(Glyph.ExpandMore, appText(R.string.ui_choose_section), tint = scheme.primary)
                             }
-                            DropdownMenu(chooseZone, { chooseZone = false }, containerColor = scheme.surface) {
+                            StudioMenu(chooseZone, { chooseZone = false }, containerColor = scheme.surface) {
                                 for (option in LayoutZone.entries) {
                                     DropdownMenuItem(text = {
                                         Text(option.title, fontWeight = if (option == zone) FontWeight.Bold else FontWeight.Normal)
@@ -114,7 +114,7 @@ internal fun LayoutEditor(vm: StudioViewModel, initial: LayoutZone) {
                             IconButton(onClick = { resetting = true }, enabled = draft != StudioLayout.default) {
                                 StudioIcon(Glyph.RestartAlt, appText(R.string.ui_reset_layout), tint = scheme.primary)
                             }
-                            DropdownMenu(resetting, { resetting = false }, containerColor = scheme.surface) {
+                            StudioMenu(resetting, { resetting = false }, containerColor = scheme.surface) {
                                 ActionItem(appText(R.string.ui_reset_section), Glyph.RestartAlt, draft[zone] != zone.defaults) {
                                     draft = draft.reset(zone)
                                     resetting = false
@@ -254,8 +254,10 @@ private fun LayoutRows(layout: StudioLayout, zone: LayoutZone, update: (StudioLa
                         .graphicsLayer {
                             translationY = if (held) top + scroll.value - index * step else (position - index) * step
                         }
-                        .clip(MaterialTheme.shapes.medium)
-                        .then(if (held) Modifier.background(scheme.primaryContainer) else Modifier),
+                        .then(if (LocalAppearance.current.expressive) {
+                            Modifier.trackSurface(index == 0, index == ids.lastIndex, held)
+                        } else Modifier.clip(MaterialTheme.shapes.medium)
+                            .then(if (held) Modifier.background(scheme.primaryContainer) else Modifier)),
                         verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(48.dp).fillMaxHeight().clip(MaterialTheme.shapes.medium)
                             .pointerInput(zone, id, step) {
@@ -276,7 +278,7 @@ private fun LayoutRows(layout: StudioLayout, zone: LayoutZone, update: (StudioLa
                             .clickable { menu = id },
                             contentAlignment = Alignment.Center) {
                             StudioIcon(Glyph.Drag, appText(R.string.ui_move, label), tint = scheme.primary)
-                            if (menu == id) DropdownMenu(true, { menu = null }, containerColor = scheme.surface) {
+                            if (menu == id) StudioMenu(true, { menu = null }, containerColor = scheme.surface) {
                                 for ((title, destination) in listOf(
                                     appText(R.string.ui_go_to_start) to 0, appText(R.string.ui_move_up) to index - 1,
                                     appText(R.string.ui_move_down) to index + 1, appText(R.string.ui_move_to_end) to ids.lastIndex

@@ -1,6 +1,7 @@
 package studio.audio
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
@@ -82,7 +83,7 @@ private fun GroupStrip(
         }
         if (narrow) {
             Row(
-                Modifier.weight(1f).clip(CircleShape).background(scheme.secondaryContainer)
+                Modifier.weight(1f).clip(CircleShape).studioFill(scheme.secondaryContainer, radius = 22.dp)
                     .clickable(onClickLabel = appText(R.string.ui_choose_playlist)) { picker = true }
                     .heightIn(min = 44.dp).padding(start = 14.dp, end = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -95,31 +96,54 @@ private fun GroupStrip(
             horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             items(groups, key = { it }) { id ->
                 val selected = id == shelf.visible
-                val ink = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant
-                val fill = if (selected) scheme.primaryContainer else scheme.surfaceVariant
                 val icon = when (id) {
                     FAVORITES -> Glyph.Favorite
                     UP_NEXT -> Glyph.QueueMusic
                     ALL_MUSIC -> null
                     else -> Glyph.Library
                 }
+                @Composable
+                fun Name(color: androidx.compose.ui.graphics.Color) {
+                    if (icon != null) {
+                        StudioIcon(icon, null, Modifier.size(16.dp), color)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    SongTitle(if (id == ALL_MUSIC) appText(R.string.ui_all) else book.groupName(id), fontSize = 13.sp,
+                        color = color, fontWeight = FontWeight.SemiBold)
+                }
+                if (LocalAppearance.current.liquidGlass) {
+                    LiquidAction({ select(id) }, Modifier.widthIn(max = 188.dp), true,
+                        PaddingValues(horizontal = 13.dp, vertical = 6.dp), selected, role = Role.Tab) {
+                        Name(LocalContentColor.current)
+                    }
+                    return@items
+                }
+                val expressive = LocalAppearance.current.expressive
+                val source = remember { MutableInteractionSource() }
+                val shape = if (expressive) studioPressShape(source, playing = selected) else CircleShape
+                val ink = when {
+                    !selected -> scheme.onSurfaceVariant
+                    expressive -> scheme.onPrimary
+                    else -> scheme.onPrimaryContainer
+                }
+                val fill = when {
+                    !selected -> scheme.surfaceVariant
+                    expressive -> scheme.primary
+                    else -> scheme.primaryContainer
+                }
                 Box(
-                    Modifier.widthIn(max = 188.dp).clip(CircleShape)
-                        .selectable(selected, role = Role.Tab) { select(id) }.heightIn(min = 45.dp),
+                    Modifier.widthIn(max = 188.dp).clip(shape)
+                        .selectable(selected, role = Role.Tab, interactionSource = source) { select(id) }
+                        .heightIn(min = if (expressive) 48.dp else 45.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
-                        Modifier.clip(CircleShape).background(fill)
-                            .then(if (selected) Modifier.border(1.dp, scheme.primary.copy(.55f), CircleShape) else Modifier)
+                        Modifier.background(fill, shape)
+                            .then(if (!expressive && selected) Modifier.border(1.dp, scheme.primary.copy(.55f), shape) else Modifier)
                             .heightIn(min = 35.dp).padding(horizontal = 13.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (icon != null) {
-                            StudioIcon(icon, null, Modifier.size(16.dp), ink)
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        SongTitle(if (id == ALL_MUSIC) appText(R.string.ui_all) else book.groupName(id), fontSize = 13.sp,
-                            color = ink, fontWeight = FontWeight.SemiBold)
+                        Name(ink)
                     }
                 }
             }
@@ -187,7 +211,7 @@ private fun GroupHeading(
                 IconButton(onClick = { actions = true }) {
                     StudioIcon(Glyph.More, appText(R.string.ui_playlist_options))
                 }
-                DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                StudioMenu(expanded = actions, onDismissRequest = { actions = false }) {
                     if (tracks.isNotEmpty()) {
                         ActionItem(appText(R.string.ui_select_tracks), Glyph.SelectAll) { actions = false; pick() }
                     }
@@ -243,7 +267,7 @@ private fun GroupHeading(
                 if (mixed) Box(Modifier.size(4.dp).background(scheme.primary, CircleShape))
             }
         }
-        FilledIconButton(enabled = canPlay, onClick = { shelf.playAll(id, false)?.let(play) }) {
+        StudioActionButton(enabled = canPlay, onClick = { shelf.playAll(id, false)?.let(play) }) {
             StudioIcon(Glyph.PlayArrow, appText(R.string.ui_repeat_playlist))
         }
     }
@@ -268,7 +292,7 @@ private fun TrackActions(
         IconButton(onClick = { actions = true }) {
             StudioIcon(Glyph.More, appText(R.string.ui_track_options_for, track.title), Modifier.size(23.dp))
         }
-        DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+        StudioMenu(expanded = actions, onDismissRequest = { actions = false }) {
             ActionItem(appText(R.string.ui_play_next), Glyph.NextInQueue, track.uri != vm.currentTrackUri) {
                 actions = false
                 shelf.playNext(track, vm.currentTrackUri)
@@ -329,8 +353,11 @@ internal fun SavedTrackRow(
     val colors = MaterialTheme.colorScheme
     val current = track.uri == vm.currentTrackUri
     Row(
-        modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-            .then(if (checked == true) Modifier.background(colors.primaryContainer) else Modifier)
+        modifier.fillMaxWidth().then(
+            if (LocalAppearance.current.expressive) Modifier.trackSurface(first, last, checked ?: current)
+            else Modifier.clip(MaterialTheme.shapes.small).then(
+                if (checked == true) Modifier.studioFill(colors.primaryContainer, colors.primary.copy(.18f),
+                    (LocalAppearance.current.radius * .55f).dp) else Modifier))
             .semantics {
                 if (checked != null) {
                     role = Role.Checkbox
@@ -343,7 +370,7 @@ internal fun SavedTrackRow(
                 onLongClickLabel = if (checked == null) appText(R.string.ui_select_tracks) else appText(R.string.ui_select_range),
                 onLongClick = hold,
                 onClick = open
-            ).padding(vertical = 8.dp),
+            ).trackInset().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         LibraryCover(vm, track.uri, current)
@@ -357,7 +384,7 @@ internal fun SavedTrackRow(
         if (checked == null) {
             LikeButton(vm.music, track)
             TrackActions(vm, id, track, canMove, first, last, details)
-        } else Checkbox(checked, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp))
+        } else StudioChoiceMark(checked, modifier = Modifier.padding(horizontal = 12.dp))
     }
 }
 
@@ -409,7 +436,7 @@ internal fun ColumnScope.PlaylistTracks(
             collection = if (book.tracks.isNotEmpty()) ({ collections = true }) else null)
     }
     if (!small && picking == null) GroupStrip(shelf, select = ::select)
-    if (vm.scanning || !shelf.initialized) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (vm.scanning || !shelf.initialized) StudioProgress(Modifier.fillMaxWidth())
     LazyColumn(state = list, modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)) {
         if (query.isBlank() && !typing && picking == null) {
@@ -428,7 +455,7 @@ internal fun ColumnScope.PlaylistTracks(
             }
         }
         if (search == null) {
-            item("pending") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            item("pending") { StudioProgress(Modifier.fillMaxWidth()) }
         } else if (search.approximate) {
             item("suggestions") {
                 Text(appText(R.string.ui_similar_tracks), style = MaterialTheme.typography.labelLarge,
@@ -437,7 +464,10 @@ internal fun ColumnScope.PlaylistTracks(
         } else if (filtered.isEmpty()) {
             item("empty") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    StudioIcon(if (query.isBlank()) Glyph.QueueMusic else Glyph.Search, null, Modifier.size(38.dp), colors.primary)
+                    val icon = if (query.isBlank()) Glyph.QueueMusic else Glyph.Search
+                    if (LocalAppearance.current.expressive) {
+                        MaterialEmblem(if (query.isBlank() && id == FAVORITES) Glyph.Favorite else icon)
+                    } else StudioIcon(icon, null, Modifier.size(38.dp), colors.primary)
                     Spacer(Modifier.height(12.dp))
                     val title = when {
                         query.isNotBlank() -> appText(R.string.ui_nothing_found)

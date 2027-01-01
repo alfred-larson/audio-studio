@@ -11,6 +11,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,8 +43,14 @@ internal fun GroupPicker(
         val key = searchKey(query)
         if (key.isEmpty()) groups else groups.filter { key in searchKey(it.name) }
     }
+    val a = LocalAppearance.current
+    val blur = overlayBlur()
     Dialog(onDismissRequest = dismiss) {
-        Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge) {
+        OverlayWindow(blur)
+        Surface(modifier = Modifier.fillMaxWidth().insetGlass(overlayTint(blur), a.radius.dp),
+            color = if (a.liquidGlass) Color.Transparent else colors.surface,
+            contentColor = colors.onSurface,
+            shape = if (a.liquidGlass) MaterialTheme.shapes.large else MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(14.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(appText(R.string.ui_playlists), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -65,8 +72,11 @@ internal fun GroupPicker(
                     items(choices, key = { it.id }) { choice ->
                         val active = current == choice.id
                         Row(
-                            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                                .then(if (active) Modifier.background(colors.primaryContainer) else Modifier)
+                            Modifier.fillMaxWidth().then(if (LocalAppearance.current.expressive) {
+                                Modifier.trackSurface(choice == choices.first(), choice == choices.last(), active)
+                            } else Modifier.clip(MaterialTheme.shapes.medium)
+                                .then(if (active) Modifier.studioFill(colors.primaryContainer, colors.primary.copy(.18f))
+                                    else Modifier))
                                 .selectable(active, role = Role.RadioButton) { select(choice.id) }
                                 .heightIn(min = 60.dp).padding(horizontal = 10.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),

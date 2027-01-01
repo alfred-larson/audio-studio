@@ -3,7 +3,6 @@ package studio.audio
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,7 +24,7 @@ internal fun WelcomePanel(vm: StudioViewModel, open: () -> Unit, library: (Boole
             SectionTitle(if (vm.restoring) appText(R.string.ui_welcome_panel_restoring_project) else appText(R.string.ui_opening_track), icon = Glyph.AudioFile)
             if (vm.loadProgress == null) {
                 Spacer(Modifier.height(18.dp))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                StudioProgress(Modifier.fillMaxWidth())
             }
         }
         return
@@ -74,14 +73,19 @@ internal fun WelcomePanel(vm: StudioViewModel, open: () -> Unit, library: (Boole
 internal fun OpenEntry(modifier: Modifier, icon: Glyph, title: String, onClick: () -> Unit) {
     val haptics = rememberPixelHaptics()
     val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier.clip(studioButtonShape).background(scheme.primaryContainer)
-            .clickable { haptics.click(); onClick() }
-            .heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
-    ) {
+    val click = { haptics.click(); onClick() }
+    @Composable fun Label() {
         StudioIcon(icon, null, Modifier.size(19.dp), tint = scheme.primary)
         Spacer(Modifier.width(6.dp))
         Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+    val theme = LocalAppearance.current
+    if (theme.liquidGlass || theme.expressive) {
+        StudioButton(click, modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(6.dp),
+            style = if (theme.expressive) ButtonStyle.TONAL else ButtonStyle.OUTLINE) { Label() }
+    } else {
+        Row(modifier.clip(studioButtonShape).background(scheme.primaryContainer)
+            .clickable(onClick = click).heightIn(min = 48.dp).padding(6.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { Label() }
     }
 }

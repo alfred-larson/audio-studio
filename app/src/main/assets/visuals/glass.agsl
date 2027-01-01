@@ -4,8 +4,10 @@
 uniform shader scene;
 uniform float4 layoutDp;  // view width, height, corner radius (dp), panel count
 uniform float2 pixels;    // pixels per dp
-uniform float4 panels[16];
-uniform float2 clips[16];
+uniform float4 panels[40];
+uniform float4 clips[40];
+uniform float2 profiles[40];
+uniform float2 fade;
 uniform float4 optics;    // refraction, dispersion, highlight strength, edge width
 uniform float masked;     // composite only the panel interiors over the sharp scene
 
@@ -19,17 +21,67 @@ half4 covered(half4 color, float2 point, float coverage) {
     return mix(scene.eval(point), color, half(coverage));
 }
 
+// The same capsule as the UI lens, in logical dp.
+float3 smallLens(float2 p, float2 h, float radius) {
+    float2 q = abs(p) - h + radius;
+    float2 arc = max(q, float2(0.));
+    float l = length(arc);
+    float d = l + min(0., max(q.x, q.y)) - radius;
+    float2 normal = l > .0001 ? arc / l : (q.x > q.y ? float2(1., 0.) : float2(0., 1.));
+    normal *= sign(p);
+    return float3(normal, -d);
+}
+
+// Refraction converges quickly at the centre, where text remains still.
+// Both the backdrop and particles are sampled along the same bent ray.
+float3 lensColor(float2 coord, float2 center, float3 lens, float2 h, float lift, float4 glass) {
+    float reach = clamp(h.y * .77, 4., 15.);
+    float u = clamp(1. - lens.z / reach, 0., 1.);
+    float edge = u * u;
+    float2 relative = (coord - center) / max(h, float2(.1));
+    float2 ray = coord - (lens.xy + .26 * relative) * (min(h.y, 26.) * (.72 + .15 * lift) * glass.x * edge);
+    float3 color = rgb(ray);
+    float split = glass.y * edge * (3.4 + 1.5 * lift);
+    if (split > .01) {
+        color.r = rgb(ray + lens.xy * split).r;
+        color.b = rgb(ray - lens.xy * split).b;
+    }
+    return color;
+}
+
 half4 main(float2 point) {
     float2 coord = point / pixels;
     float feather = .75 / min(pixels.x, pixels.y);
     float4 pane = float4(0.);
-    // Constant indexing keeps this portable to GPUs without dynamic loops.
-    for (int i = 0; i < 16; ++i) {
-        if (float(i) < layoutDp.w && pane.z == 0. &&
-            coord.y >= clips[i].x && coord.y < clips[i].y &&
+    float radiusDp = layoutDp.z;
+    float opacity = fade.y > fade.x ? 1. - smoothstep(fade.x, fade.y, coord.y) : 1.;
+    bool bar = false;
+    // Keep constant indexing on Android GPUs. The list is front to back,
+    // so the first hit determines the optics and the remaining panes can be skipped.
+    for (int i = 0; i < 40; ++i) {
+        if (float(i) >= layoutDp.w) break;
+        if (coord.x >= clips[i].x && coord.y >= clips[i].y &&
+            coord.x < clips[i].z && coord.y < clips[i].w &&
             abs(coord.x - panels[i].x) <= panels[i].z + feather &&
             abs(coord.y - panels[i].y) <= panels[i].w + feather) {
-            pane = panels[i];
+            float2 spec = profiles[i];
+            float4 rect = panels[i];
+            if (spec.y >= 0.) {
+                float3 lens = smallLens(coord - rect.xy, rect.zw, spec.x);
+                if (lens.z > -feather) {
+                    float coverage = opacity * smoothstep(-feather, feather, lens.z);
+                    return covered(half4(lensColor(coord, rect.xy, lens, rect.zw, spec.y, optics), 1.), point, coverage);
+                }
+            } else if (spec.x < 0.) {
+                pane = rect;
+                bar = 2. * rect.z >= layoutDp.x - .1;
+                break;
+            } else if (smallLens(coord - rect.xy, rect.zw, spec.x).z > -feather) {
+                pane = rect;
+                radiusDp = spec.x;
+                opacity = 1.;
+                break;
+            }
         }
     }
     if (pane.z <= 0.) return masked > 0. ? half4(0.) : scene.eval(point);
@@ -40,21 +92,21 @@ half4 main(float2 point) {
     float width = max(.01, min(optics.w, halfMin * .96));
     float2 normal;
     float depth;
-    float coverage = 1.;
-    if (2. * h.x >= layoutDp.x - .1) {
+    float coverage = opacity;
+    if (bar) {
         if (abs(p.y) > h.y) return masked > 0. ? half4(0.) : scene.eval(point);
         // A bar only has one exposed edge. Its normal never flips halfway.
         normal = float2(0., center.y < .5 * layoutDp.y ? 1. : -1.);
         depth = h.y - normal.y * p.y;
     } else {
         float2 side = h - abs(p);
-        float radius = min(layoutDp.z, halfMin);
+        float radius = min(radiusDp, halfMin);
         float2 corner = max(float2(radius) - side, float2(0.));
         float radial = length(corner);
         float nearest = min(side.x, side.y);
         float exact = max(radius, nearest) - radial;
         if (exact <= -feather) return masked > 0. ? half4(0.) : scene.eval(point);
-        coverage = smoothstep(-feather, feather, exact);
+        coverage *= smoothstep(-feather, feather, exact);
         if (exact >= width || optics.w == 0.) return covered(scene.eval(point), point, coverage);
 
         // Preserve the real rounded silhouette. Further inside, replace the
@@ -77,23 +129,40 @@ half4 main(float2 point) {
     // decreasing curve drives both bending and physical channel separation.
     float t = clamp(depth / width, 0., 1.);
     float edge = (1. - t) * (1. - t) / (1. + 2.45 * t);
-    float bend = 36. * optics.x * edge;
-    float split = optics.y * (12. + 7. * optics.x) * edge * (.6 + .4 * edge);
+    float bend = min(28., width * .92) * optics.x * edge;
+    float split = optics.y * (3. + 3.5 * optics.x) * edge * (.6 + .4 * edge);
+
+    // A weak curvature along the long axis also bends lines arriving
+    // perpendicular to a flat edge. Ease it out at the rounded corners.
+    float2 tangent = float2(-normal.y, normal.x);
+    float along = dot(p / max(h, float2(.1)), tangent);
+    float2 direction = normal - .54 * along * (1. - smoothstep(.57, 1., abs(along))) * tangent;
 
     // Gently compress offsets near the edge of the display instead of
     // stretching a single texel or wrapping it onto the opposite side.
-    float2 room = mix(coord, layoutDp.xy - coord, step(float2(0.), normal));
-    float2 span = abs(normal) * (bend + split) / max(room - .5 / pixels, float2(.01));
+    float2 room = mix(coord, layoutDp.xy - coord, step(float2(0.), direction));
+    float2 span = abs(direction) * (bend + split) / max(room - .5 / pixels, float2(.01));
     float extent = max(span.x, span.y);
     float ratio = extent * extent;
-    float2 axis = normal * inversesqrt(sqrt(1. + ratio * ratio));
+    float2 axis = direction * inversesqrt(sqrt(1. + ratio * ratio));
     float2 sampleDp = coord + axis * bend;
     float3 color = rgb(sampleDp);
     if (split > .001) {
         color.r = rgb(sampleDp + axis * split).r;
         color.b = rgb(sampleDp - axis * split).b;
     }
-    float light = abs(dot(normal, float2(-.57, -.82)));
-    float rim = optics.z * light * light * edge * exp(-1.3 * max(depth, 0.));
-    return covered(half4(min(float3(1.), color + rim), 1.), point, coverage);
+    // A highly curved facet catches a short highlight. Longer edges pass
+    // the local background colour through, including the separated channels.
+    float2 light = float2(-.60, -.80);
+    float lit = dot(normal, light);
+    float falloff = 1. - .75 * abs(dot(p / max(h, float2(.1)), float2(-.8, .6)));
+    float hot = lit * lit;
+    hot = hot * hot * hot * max(falloff, 0.);
+    float gloss = exp(-2.20 * max(depth, 0.));
+    float brightness = max(max(color.r, color.g), color.b);
+    float3 reflection = mix(color / max(brightness, .24), float3(1.), .20 + .56 * hot);
+    float rim = optics.z * ((.16 + 1.9 * hot) * gloss + .22 * edge * hot);
+    color *= 1. - optics.z * .16 * (1. - lit * lit) * edge;
+    color += reflection * rim * (1. - .45 * brightness);
+    return covered(half4(clamp(color, 0., 1.), 1.), point, coverage);
 }

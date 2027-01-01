@@ -4,7 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -12,11 +15,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
@@ -126,9 +132,54 @@ internal fun GeneratedCover(seed: String, modifier: Modifier) {
     })
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MaterialRecord(modifier: Modifier) {
+    val ink = MaterialTheme.colorScheme.primary
+    val paper = MaterialTheme.colorScheme.surface
+    val disc = MaterialShapes.Cookie12Sided.toShape()
+    Box(modifier.drawWithCache {
+        val diameter = minOf(size.height * .86f, size.width * .42f)
+        val center = Offset(size.width * .72f, size.height * .51f)
+        val outline = disc.createOutline(Size(diameter, diameter), layoutDirection, this)
+        val groove = Stroke(width = 1.5.dp.toPx())
+        val count = (size.width / 11.dp.toPx()).toInt().coerceAtLeast(1)
+        val step = size.width / count
+        val wave = Path()
+        val echo = Path()
+        for (i in 0 until count) {
+            val x = (i + .5f) * step
+            val t = x / size.width
+            val swell = sin(t * 3.8 * PI - .75).toFloat()
+            val mid = size.height * (.52f - .11f * swell)
+            val h = size.height * (.025f + .19f * swell * swell + .08f * cos(39f * t) * cos(39f * t))
+            val path = if (t in 0.07f..0.43f) wave else echo
+            path.moveTo(x, mid - h)
+            path.lineTo(x, mid + h)
+        }
+        val cap = Stroke(width = step * .7f, cap = StrokeCap.Round)
+        onDrawBehind {
+            drawPath(echo, ink.copy(alpha = .28f), style = cap)
+            drawPath(wave, ink.copy(alpha = .76f), style = cap)
+            drawCircle(paper, diameter * .52f, center)
+            translate(center.x - diameter / 2f, center.y - diameter / 2f) {
+                drawOutline(outline, ink)
+            }
+            drawCircle(paper, diameter * .36f, center)
+            for (i in 0..2) drawCircle(ink.copy(alpha = .48f), diameter * (.224f + i * .048f), center, style = groove)
+            drawCircle(ink, diameter * .15f, center)
+            drawCircle(paper, diameter * .038f, center)
+        }
+    })
+}
+
 // A record with iridescent grooves and a wave cut into the same coloured sleeve.
 @Composable
 internal fun RecordIllustration(modifier: Modifier) {
+    if (LocalAppearance.current.expressive) {
+        MaterialRecord(modifier)
+        return
+    }
     val primary = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val dark = LocalAppearance.current.dark

@@ -52,29 +52,21 @@ internal fun LazyListScope.themeGallery(a: Appearance, columns: Int, toggle: () 
 @Composable
 private fun ThemeMode(a: Appearance, toggle: () -> Unit) {
     val haptics = rememberPixelHaptics()
-    val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.large
-    Surface(Modifier.fillMaxWidth().studioGlass(), color = studioPanelColor, shape = shape, border = studioPanelBorder) {
-        Row(Modifier.padding(5.dp).selectableGroup()) {
-            for (night in listOf(false, true)) {
-                val selected = night == a.dark
-                val ink = if (selected) scheme.onPrimary else scheme.onSurface
-                Row(
-                    Modifier.weight(1f).clip(shape)
-                        .background(if (selected) scheme.primary else Color.Transparent)
-                        .selectable(selected, role = Role.RadioButton) {
-                            if (!selected) {
-                                haptics.click()
-                                toggle()
-                            }
-                        }.heightIn(min = 46.dp).padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StudioIcon(if (night) Glyph.DarkMode else Glyph.LightMode, null, Modifier.size(19.dp), tint = ink)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (night) appText(R.string.ui_dark) else appText(R.string.ui_light), color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    Surface(Modifier.fillMaxWidth().studioGlass(), color = studioPanelColor,
+        shape = MaterialTheme.shapes.large, border = studioPanelBorder) {
+        Box(Modifier.padding(5.dp).selectableGroup()) {
+            val selected = if (a.dark) 1 else 0
+            StudioSegments(listOf(1f, 1f), selected, Role.RadioButton, 46.dp, { index ->
+                if (index != selected) {
+                    haptics.click()
+                    toggle()
                 }
+            }) { index, ink ->
+                val night = index == 1
+                StudioIcon(if (night) Glyph.DarkMode else Glyph.LightMode, null, Modifier.size(19.dp), tint = ink)
+                Spacer(Modifier.width(6.dp))
+                Text(if (night) appText(R.string.ui_dark) else appText(R.string.ui_light),
+                    color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -163,11 +155,18 @@ private fun ThemeSample(modifier: Modifier, preview: Appearance, selected: Boole
                 }
             }
         }
-        Text(
-            text = p.look.title,
-            modifier = Modifier.padding(start = 17.dp, top = 2.dp, end = 10.dp, bottom = 14.dp),
-            color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontFamily = preview.font.family, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
-        )
+        val caption = when (p.look) {
+            StudioLook.LAVENDER -> "Liquid Glass"
+            StudioLook.AMOLED -> "Material 3 Expressive"
+            else -> null
+        }
+        Column(Modifier.padding(start = 16.dp, top = 2.dp, end = 10.dp, bottom = if (caption == null) 14.dp else 11.dp)) {
+            Text(p.look.title, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontFamily = preview.font.family, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (caption != null) {
+                Text(caption, color = rgb(p.text).copy(.78f), fontFamily = preview.font.family,
+                    fontWeight = FontWeight.Medium, fontSize = 10.sp, lineHeight = 14.sp)
+            }
+        }
     }
 }

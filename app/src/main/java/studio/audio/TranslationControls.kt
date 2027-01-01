@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,8 +75,10 @@ internal fun TranslatedLyrics(
                                 color = colors.onSurface.copy(.73f))
                     }
                 }
-                Surface(onClick = { picking = true }, modifier = Modifier.widthIn(max = 146.dp),
-                    shape = CircleShape, color = colors.onSurface.copy(.09f)) {
+                Surface(onClick = { picking = true }, modifier = Modifier.widthIn(max = 146.dp)
+                    .insetGlass(radius = 32.dp), shape = CircleShape,
+                    color = if (LocalAppearance.current.liquidGlass) Color.Transparent else colors.onSurface.copy(.09f),
+                    contentColor = colors.onSurface) {
                     Row(verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)) {
                         Text(if (compact) language.uppercase(Locale.ROOT) else languageLabel(language), Modifier.weight(1f, fill = false),
@@ -109,9 +112,7 @@ private fun LanguagePicker(current: String, close: () -> Unit, select: (String) 
                 nativeNames.getValue(it).contains(search.trim(), true) || it.equals(search.trim(), true)
         }
     }
-    ModalBottomSheet(onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(appText(R.string.ui_translate_to), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -120,7 +121,7 @@ private fun LanguagePicker(current: String, close: () -> Unit, select: (String) 
             Text(appText(R.string.ui_when_you_tap_translate_only_the_lyrics) +
                 appText(R.string.ui_the_translation_is_stored_on_this_device), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(search, { search = it.take(50) }, singleLine = true,
+            StudioTextField(search, { search = it.take(50) }, singleLine = true,
                 leadingIcon = { StudioIcon(Glyph.Search, null) }, placeholder = { Text(appText(R.string.ui_find_language)) },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
             LazyColumn(Modifier.weight(1f, fill = false)) {

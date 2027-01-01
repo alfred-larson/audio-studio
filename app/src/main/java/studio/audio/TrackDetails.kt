@@ -49,9 +49,12 @@ private fun TrackFacts(vm: StudioViewModel, song: LibraryTrack, current: Boolean
     val art = if (audio != null) vm.sourceArtwork else null
     val complete = audio != null && !vm.streaming
     val context = LocalContext.current
-    val bytes by produceState(0L, audio?.original, complete) {
-        value = if (complete) withContext(Dispatchers.IO) { audio.original.length() } else 0L
-    }
+    val bytes = if (complete) key(audio.original) {
+        val length by produceState(0L) {
+            value = withContext(Dispatchers.IO) { audio.original.length() }
+        }
+        length
+    } else 0L
     InfoCell(appText(R.string.ui_artist), song.artist, Glyph.Headphones) { section(TrackSection.ARTIST) }
     InfoCell(appText(R.string.ui_album), song.album, Glyph.Album) { section(TrackSection.ALBUM) }
     val source = listOf(song.origin(), song.credit,
@@ -113,9 +116,7 @@ internal fun TrackDetails(
         result.value
     } else emptyList()
     val open: (PlayRequest) -> Unit = { dismiss(); play(it) }
-    ModalBottomSheet(onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = dismiss) {
         BackHandler(section != TrackSection.INFO, onBack = ::close)
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).nestedScroll(LibraryScrollBoundary)
             .draggable(rememberDraggableState { }, Orientation.Vertical)
@@ -157,7 +158,7 @@ internal fun TrackDetails(
                     if (section == TrackSection.INFO) {
                         item("info") { TrackFacts(vm, track, current) { section = it } }
                     } else if (group == null) {
-                        item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        item("loading") { StudioProgress(Modifier.fillMaxWidth()) }
                     } else {
                         item("options") {
                             Text(if (group.isEmpty()) appText(R.string.ui_no_matches_in_your_library_or_queue)

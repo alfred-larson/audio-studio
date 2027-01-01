@@ -12,6 +12,28 @@ internal class PlayingFile(
     val config = AtomicReference(initial)
     val seek = AtomicLong(-1L)
     @Volatile var position = from
+
+    // A seek in a newly joined timeline must never be consumed using the
+    // previous frame mapping. Only the producer and UI enter these sections.
+    @Synchronized fun reposition(frame: Long) {
+        position = frame
+        seek.set(frame)
+    }
+
+    // Translate an outstanding explicit seek, but leave a running producer
+    // alone. It uses the hardware cursor at the time it receives the edit.
+    @Synchronized fun reselect(next: EngineConfig, frame: Long) {
+        position = frame
+        if (seek.get() >= 0L) seek.set(frame)
+        config.set(next)
+    }
+
+    @Synchronized fun takeSeek(applied: EngineConfig): Long =
+        if (config.get() === applied) seek.getAndSet(-1L) else -1L
+
+    @Synchronized fun report(applied: EngineConfig, frame: Long) {
+        if (config.get() === applied && seek.get() < 0) position = frame
+    }
 }
 
 /** One producer, one UI controller. The lock is used for ownership changes
@@ -57,8 +79,8 @@ internal class PlaybackChain(private val retire: (Long) -> Unit) {
         return handle
     }
 
-    @Synchronized fun drained(id: Long, file: PlayingFile): Boolean {
-        if (!valid(id) || file !== current || file.seek.get() >= 0L) return false
+    @Synchronized fun drained(id: Long, file: PlayingFile, applied: EngineConfig = file.config.get()): Boolean {
+        if (!valid(id) || file !== current || file.seek.get() >= 0L || file.config.get() !== applied) return false
         running = false
         return true
     }

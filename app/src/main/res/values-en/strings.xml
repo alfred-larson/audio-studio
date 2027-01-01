@@ -584,7 +584,7 @@
     <string name="ui_maximum_over_400_ms">"Maximum over 400 ms"</string>
     <string name="ui_mb">" MB"</string>
     <string name="ui_measured_before_encoding_at_48_khz_with">"Measured before encoding at 48 kHz with 4× true peak sampling. Compression may change the peaks."</string>
-    <string name="ui_measuring_selection">"Measuring selection · %1$s%%"</string>
+    <string name="ui_measuring_selection">"Measuring loudness"</string>
     <string name="ui_min">"%1$s min"</string>
     <string name="ui_mine">"Mine"</string>
     <string name="ui_missing_from_source">"Missing from source · "</string>
@@ -1102,6 +1102,16 @@
     <string name="ui_translation_client_too_many_requests_try_again_later">"Too many requests. Try again later."</string>
     <string name="ui_translation_controls_translation">"Translation"</string>
     <string name="ui_trim_audio">"Trim audio"</string>
+    <string name="ui_remove_inside">"Cut out middle"</string>
+    <string name="ui_remove_inside_help">"Drag the handles apart to remove a section."</string>
+    <string name="ui_remove_inside_times">"Removed %1$s · Kept %2$s"</string>
+    <string name="ui_match_splice">"Match splice"</string>
+    <string name="ui_cut_removed">"Removed"</string>
+    <string name="ui_cut_kept">"Remaining"</string>
+    <string name="ui_loop_kept">"Loop result"</string>
+    <string name="ui_gap_duration">"Cut · "</string>
+    <string name="ui_gap_silence">"Silence around the cut"</string>
+    <string name="ui_splice_help">"Quiet edges extends the cut by up to 5 ms on each side. Match splice looks for matching points in both channels within 3 ms."</string>
     <string name="ui_trim_end">"Trim end"</string>
     <string name="ui_trim_points_already_match">"Trim points already match."</string>
     <string name="ui_trim_silence">"Trim silence"</string>

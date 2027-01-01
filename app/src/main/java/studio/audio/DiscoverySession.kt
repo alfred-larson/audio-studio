@@ -112,8 +112,9 @@ internal suspend fun discover(
     val budget = if (blocked) 0 else loadLimit?.coerceIn(0, DISCOVERY_MAX_RADIOS) ?: when {
         fresh.isEmpty() -> if (size > 20) 6 else 4
         fresh.size < 3 -> 3 - fresh.size
-        likedSeed != null && fresh.none { it.seed.id == likedSeed.id } -> 1
         available < size -> 3
+        profile.needsVariety(fresh, now) -> 2
+        likedSeed != null && fresh.none { it.seed.key == likedSeed.key } -> 1
         state.round % 3 == 0L -> 1
         else -> 0
     }
@@ -127,7 +128,7 @@ internal suspend fun discover(
     val pending = if (maxProbes == 0) mutableListOf() else
         profile.plan(now, random, minOf(DISCOVERY_MAX_RADIOS, maxProbes + 8)).toMutableList()
     val results = ArrayList<Attempt>()
-    val covered = hashSetOf<String>()
+    val covered = fresh.mapTo(hashSetOf()) { it.seed.author }
     var retryAfter = if (blocked) state.retryAfter else 0L
     val start = System.nanoTime()
     while (pending.isNotEmpty() && results.size < maxProbes) {

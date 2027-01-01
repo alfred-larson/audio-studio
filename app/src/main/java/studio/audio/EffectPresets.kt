@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -33,21 +32,32 @@ internal fun PresetsPanel(vm: StudioViewModel) {
     StudioCard {
         SectionTitle(appText(R.string.ui_presets), appText(R.string.ui_quick_effect_settings))
         Spacer(Modifier.height(14.dp))
-        ChoiceRow(choices = presets.keys.toList(), selected = current, onSelect = vm::preset)
+        ChoiceRow(choices = presets.keys.toList(), selected = current, scrollable = true, onSelect = vm::preset)
         val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp /
             androidx.compose.ui.platform.LocalDensity.current.fontScale < 370
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        val save = appText(R.string.ui_save)
+        val mine = appText(if (compact) R.string.ui_mine else R.string.ui_my_presets)
+        val extra = if (compact && save.length > mine.length + 2) .22f else 0f
+        val a = LocalAppearance.current
+        val group = a.expressive
+        val support = if (group && a.buttonStyle == ButtonStyle.FILLED) ButtonStyle.TONAL else a.buttonStyle
+        val height = if (group) Modifier.heightIn(min = 48.dp) else Modifier
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (group) ButtonGroupDefaults.ConnectedSpaceBetween else 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             StudioButton(onClick = { creating = true }, enabled = library.ready,
-                modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                Text(appText(R.string.ui_save), fontSize = if (compact) 12.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                join = ButtonJoin.START, modifier = Modifier.weight(1f + extra).then(height), contentPadding = PaddingValues(4.dp)) {
+                FittedLabel(save)
             }
             StudioButton(onClick = { browsing = true }, enabled = library.ready,
-                modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                Text(if (compact) appText(R.string.ui_mine) else appText(R.string.ui_my_presets), fontSize = 13.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                style = support, join = ButtonJoin.MIDDLE,
+                modifier = Modifier.weight(1f - extra).then(height), contentPadding = PaddingValues(4.dp)) {
+                FittedLabel(mine)
             }
-            IconButton(onClick = vm::reset) {
+            if (group) StudioActionButton(onClick = vm::reset, modifier = Modifier.size(48.dp),
+                join = ButtonJoin.END, style = support) {
+                StudioIcon(Glyph.RestartAlt, appText(R.string.ui_reset_effects))
+            } else IconButton(onClick = vm::reset) {
                 StudioIcon(Glyph.RestartAlt, appText(R.string.ui_reset_effects))
             }
         }
@@ -88,7 +98,7 @@ private fun PresetNameDialog(
     fun save() {
         if (enabled && library.save(name, parameters, editing ?: duplicate)) close()
     }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(when {
             imported != null -> appText(R.string.ui_import_preset)
@@ -99,7 +109,7 @@ private fun PresetNameDialog(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(presetInfo(parameters), style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(
+                StudioTextField(
                     value = name, onValueChange = { name = it.take(SoundPreset.NAME_LIMIT) },
                     singleLine = true, label = { Text(appText(R.string.ui_name)) }, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -149,7 +159,7 @@ private fun PresetBrowser(vm: StudioViewModel, close: () -> Unit) {
         PresetNameDialog(library, preset.values, editing = preset) { rename = null }
     }
     removal?.let { preset ->
-        AlertDialog(
+        StudioDialog(
             onDismissRequest = { removal = null },
             title = { Text(appText(R.string.ui_delete_preset)) },
             text = { Text(preset.name) },
@@ -157,9 +167,7 @@ private fun PresetBrowser(vm: StudioViewModel, close: () -> Unit) {
             dismissButton = { TextButton(onClick = { removal = null }) { Text(appText(R.string.ui_cancel)) } }
         )
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         LazyColumn(Modifier.navigationBarsPadding().fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
             item {
@@ -193,7 +201,7 @@ private fun PresetBrowser(vm: StudioViewModel, close: () -> Unit) {
                     TrackLabels(Modifier.weight(1f), preset.name, presetInfo(preset.values))
                     Box {
                         IconButton(onClick = { menu = true }) { StudioIcon(Glyph.More, appText(R.string.ui_options_for_preset, preset.name)) }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        StudioMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text(appText(R.string.ui_export_to_file)) }, onClick = {
                                 menu = false
                                 content = preset.export()

@@ -28,8 +28,10 @@ public:
     struct Slot {
         std::array<float, BLOCK * 2> pcm {};
         int frames = 0;
+        int advance = 0;
         uint64_t position = 0;
         uint32_t epoch = 0;
+        bool wrapped = false;
         float peak = 0;
         float rms = 0.0f;
     };
@@ -45,6 +47,10 @@ public:
     // queued audio, whereas a seek also increments currentEpoch.
     static constexpr uint64_t CLIP = uint64_t{1} << 48;
     uint64_t clip = 0;
+    // Producer-only origin for queue timestamps. Moving a cut behind the
+    // playhead changes the clock of every pending block by the same amount.
+    int64_t timelineShift = 0;
+    int64_t initialPosition = 0;
     std::atomic<uint64_t> playedPosition {0};
     OutputJoin join;
     std::atomic<int> underruns {0};
@@ -68,11 +74,24 @@ public:
 
     int64_t position() const {
         const uint64_t value = playedPosition.load(std::memory_order_relaxed);
-        return (value & ~(CLIP - 1)) == clip ? static_cast<int64_t>(value & (CLIP - 1)) : 0;
+        if ((value & ~(CLIP - 1)) != clip) return initialPosition;
+        return static_cast<int64_t>((value + timelineShift) & (CLIP - 1));
+    }
+
+    // Producer only. Comparing two cursor positions misses complete turns
+    // of a short loop inside the queue, including multiple turns per slot.
+    bool queuedLoop() const {
+        const auto write = writeCounter.load(std::memory_order_relaxed);
+        for (auto i = readCounter.load(std::memory_order_acquire); i != write; ++i) {
+            const auto& slot = slots[i & (SLOTS - 1)];
+            if (slot.epoch == currentEpoch && slot.wrapped) return true;
+        }
+        return false;
     }
 
     void follow(Engine& previous, int frames) {
         clip += CLIP;
+        timelineShift = initialPosition = 0;
         join.begin(previous, frames);
         eof.store(false, std::memory_order_release);
         silenceAfterEnd.store(0, std::memory_order_release);
@@ -82,6 +101,8 @@ public:
     void invalidate(int64_t position) {
         ++currentEpoch;
         clip += CLIP;
+        timelineShift = 0;
+        initialPosition = position;
         join.clear();
         priming = true;
         playedPosition.store(clip | static_cast<uint64_t>(position), std::memory_order_release);
@@ -89,6 +110,18 @@ public:
         silenceAfterEnd.store(0, std::memory_order_release);
         currentPeak.store(0, std::memory_order_release);
         currentRms.store(0.0f, std::memory_order_relaxed);
+    }
+
+    void applyEdit(const LiveTrim& edit) {
+        if (edit.seek >= 0) {
+            invalidate(edit.seek);
+            return;
+        }
+        timelineShift += edit.shift;
+        if (edit.extend) {
+            eof.store(false, std::memory_order_release);
+            silenceAfterEnd.store(0, std::memory_order_relaxed);
+        }
     }
 
     // Producer only. Publish the seek and its first PCM blocks together, even
@@ -100,10 +133,20 @@ public:
         uint32_t write = writeCounter.load(std::memory_order_relaxed);
         for (uint32_t i = 0; i < count; ++i) {
             auto& slot = slots[write & (SLOTS - 1)];
+            const auto first = static_cast<int64_t>(engine.position);
+            const auto turn = engine.loopIteration;
+            const bool joining = join.active();
             const int frames = join.render(engine, slot.pcm.data(), BLOCK);
             if (frames == 0) break;
             slot.frames = frames;
-            slot.position = clip | static_cast<uint64_t>(engine.position);
+            const auto last = static_cast<int64_t>(engine.position);
+            // A crossfade may include a prefix from a different track. Only
+            // interpolate within a single forward-moving playback clock.
+            slot.wrapped = turn != engine.loopIteration;
+            slot.advance = joining || slot.wrapped || last < first || last - first > frames * 2 + 1
+                ? 0 : static_cast<int>(last - first);
+            const auto time = last - timelineShift;
+            slot.position = clip | (static_cast<uint64_t>(time) & (CLIP - 1));
             slot.epoch = currentEpoch;
             double top = 0.0;
             double energy = 0.0;
@@ -168,6 +211,12 @@ public:
 
                 readOffset = 0;
                 readCounter.store(read + 1, std::memory_order_release);
+            } else if (slot.advance > 0) {
+                // Edits can arrive between two hardware bursts of the same
+                // block. Resume at the consumed sample, not the block start.
+                const int left = ((slot.frames - readOffset) * slot.advance + slot.frames - 1) / slot.frames;
+                const auto stamp = (slot.position & ~(CLIP - 1)) | ((slot.position - left) & (CLIP - 1));
+                playedPosition.store(stamp, std::memory_order_relaxed);
             }
         }
 
@@ -259,9 +308,17 @@ public:
     }
 
     void seek(int64_t position) {
-        callback->invalidate(position);
-        spectrumTap.clear();
-        visualTap.clear();
+        applyEdit({0, position});
+    }
+
+    bool queuedLoop() const { return callback->queuedLoop(); }
+
+    void applyEdit(const LiveTrim& edit) {
+        callback->applyEdit(edit);
+        if (edit.seek >= 0) {
+            spectrumTap.clear();
+            visualTap.clear();
+        }
     }
 
     void follow(Engine& previous, int frames) {

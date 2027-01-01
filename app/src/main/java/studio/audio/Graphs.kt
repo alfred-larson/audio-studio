@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,7 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.geometry.CornerRadius
@@ -26,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -70,19 +77,17 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
     val background = colors.surfaceVariant.copy(alpha = .64f)
     val muted = colors.onSurfaceVariant
 
-    val position = remember { mutableLongStateOf(vm.cursor) }
+    val position = remember { mutableLongStateOf(vm.selection.display(vm.cursor)) }
+    var visible by remember { mutableStateOf(false) }
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(vm.playing, vm.cursor, lifecycleOwner) {
-        if (!vm.playing) {
-            position.longValue = vm.cursor
-            return@LaunchedEffect
-        }
+    LaunchedEffect(vm.playing, lifecycleOwner, visible) {
+        if (!vm.playing || !visible) return@LaunchedEffect
 
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val current = vm.playerPosition()
+                val current = vm.selection.display(vm.playerPosition())
 
                 if (position.longValue != current) {
                     position.longValue = current
@@ -96,23 +101,30 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
     val values = audio.waveform
     val total = audio.frames
     val reverse = !vm.bypass && vm.params[Param.REVERSE] > .5
-    val reverseStart = if (reverse) vm.start else 0L
-    val reverseEnd = if (reverse) vm.end else total
+    val mirror = if (reverse) vm.selection else null
     val haptics = rememberPixelHaptics()
     val cueColors = cuePalette()
 
     val viewSpan = (total / zoom).coerceAtLeast(2f)
+    fun cursorFrame() = if (vm.playing) position.longValue else vm.selection.display(vm.cursor)
 
     // At 1x the window never moves. Read the changing cursor only at draw time.
     fun windowStart() = if (zoom == 1f) 0f else (
-        position.longValue - viewSpan / 2f
+        cursorFrame() - viewSpan / 2f
         ).coerceIn(0f, (total - viewSpan).coerceAtLeast(0f))
     val origin by remember(total, zoom) { derivedStateOf { waveCacheStart(windowStart(), viewSpan) } }
     // Keep an active drag anchored even when more audio arrives under the finger.
     val latestSpan by rememberUpdatedState(viewSpan)
     val latestWindow by rememberUpdatedState(::windowStart)
+    val inset = 17.dp
+    val gutter = with(LocalDensity.current) { inset.roundToPx().toFloat() }
+    val half = with(LocalDensity.current) { 7.5.dp.toPx() }
+    val hitRadius = with(LocalDensity.current) { 24.dp.toPx() }
     val touch = remember(audio.pcm) { object {
         var x = 0f
+        var width = 1f
+        var grab: CropGrab? = null
+        var onGrip = false
         var window = 0f
         var span = 0f
         var startFrame = 0L
@@ -121,19 +133,42 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
 
     Box(
         modifier = modifier
+            .onVisibilityChanged(minFractionVisible = 0f) {
+                if (it && vm.playing) position.longValue = vm.selection.display(vm.playerPosition())
+                visible = it
+            }
             .fillMaxWidth()
             .height(148.dp)
-            .clip(MaterialTheme.shapes.medium)
-            .background(background)
-            .pointerInput(audio.pcm) {
+            // Borrow 12 of the card's 16 dp of padding on each side. Both
+            // the pointer node and the drawing include the outward grips.
+            .layout { measurable, constraints ->
+                val side = 12.dp.roundToPx()
+                val child = measurable.measure(constraints.offset(horizontal = 2 * side))
+                layout(child.width - 2 * side, child.height) { child.place(-side, 0) }
+            }
+            // Android's Back gesture can otherwise steal a drag at either
+            // end. Only reserve the 48 dp high band through the grip centres.
+            .systemGestureExclusion { coordinates ->
+                val y = coordinates.size.height * .5f
+                Rect(0f, y - hitRadius, coordinates.size.width.toFloat(), y + hitRadius)
+            }
+            .pointerInput(audio.pcm, gutter, half) {
                 awaitEachGesture {
                     // Drag recognition happens after touch slop, possibly several
                     // network updates later. Hit-test the original finger position.
-                    touch.x = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position.x
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position
+                    touch.x = down.x - gutter
+                    touch.width = (size.width - 2 * gutter).coerceAtLeast(1f)
                     touch.window = latestWindow()
                     touch.span = latestSpan
-                    touch.startFrame = vm.start
-                    touch.endFrame = vm.end
+                    touch.startFrame = vm.selection.a
+                    touch.endFrame = vm.selection.b
+                    val a = (touch.startFrame - touch.window) / touch.span * touch.width
+                    val b = (touch.endFrame - touch.window) / touch.span * touch.width
+                    val grips = WaveGrips(a, b, touch.width, half)
+                    val dy = abs(down.y - size.height * .5f)
+                    touch.onGrip = dy <= 19.dp.toPx() && grips.hit(touch.x, half) != null
+                    touch.grab = grips.hit(touch.x, if (dy <= hitRadius) hitRadius else half * 1.8f)
                     do {
                         val event = awaitPointerEvent()
 
@@ -148,65 +183,66 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                     } while (event.changes.any { it.pressed })
                 }
             }
-            .pointerInput(audio.pcm, zoom) {
+            .pointerInput(audio.pcm, zoom, gutter) {
                 detectTapGestures(onLongPress = {
-                    val frame = (touch.window + touch.x / size.width.coerceAtLeast(1) * touch.span).toLong()
-                    vm.addCue(frame)?.let { added ->
+                    if (touch.onGrip || touch.x !in 0f..touch.width) return@detectTapGestures
+                    val frame = (touch.window + touch.x / touch.width * touch.span).toLong()
+                    val region = vm.selection
+                    if (!region.keeps(frame)) {
+                        vm.savedEffects.message(appText(R.string.ui_add_a_marker_inside_the_selection))
+                        return@detectTapGestures
+                    }
+                    vm.addCue(region.time(frame))?.let { added ->
                         haptics.click()
                         vm.savedEffects.message(appText(R.string.ui_marker) + formatTime(added))
                     }
-                }) { point ->
-                    val frame = (touch.window + point.x / size.width.coerceAtLeast(1) * touch.span).toLong()
-                    val at = cuePosition(frame, vm.start, vm.end, vm.reversed)
-                    val radius = minOf(SAMPLE_RATE / 3L, (8.dp.toPx() * touch.span / size.width.coerceAtLeast(1)).toLong())
-                    val marker = vm.cues.nearest(at, radius, vm.start, vm.end)
-                    if (marker == null) vm.seek(frame) else vm.toCue(marker)
+                }) tap@{ point ->
+                    if (touch.onGrip || touch.x !in 0f..touch.width) return@tap
+                    val fraction = ((point.x - gutter) / touch.width).coerceIn(0f, 1f)
+                    val frame = (touch.window + fraction * touch.span).toLong()
+                    val region = vm.selection
+                    val at = if (vm.reversed) region.mirror(frame) else frame
+                    val radius = minOf(SAMPLE_RATE / 3L, (8.dp.toPx() * touch.span / touch.width).toLong())
+                    val marker = if (region.keeps(at)) vm.cues.nearest(at, radius, 0, region.frames)
+                        ?.takeIf(region::keeps) else null
+                    if (marker == null) vm.seekDisplay(frame) else vm.toCue(marker)
                 }
             }
-            .pointerInput(audio.pcm, zoom) {
-                var mode = 0
-                var dragStart = 0f
-                var dragSpan = 0f
-
+            .pointerInput(audio.pcm, zoom, gutter) {
                 detectHorizontalDragGestures(
-                    onDragStart = {
-                        dragStart = touch.window
-                        dragSpan = touch.span
-                        val a = (touch.startFrame - dragStart).toDouble() / dragSpan * size.width
-                        val b = (touch.endFrame - dragStart).toDouble() / dragSpan * size.width
-                        val tolerance = 18.dp.toPx()
-
-                        mode = when {
-                            abs(touch.x - a) < tolerance &&
-                                abs(touch.x - a) < abs(touch.x - b) -> 1
-                            abs(touch.x - b) < tolerance -> 2
-                            else -> 0
-                        }
-                    },
                     onDragEnd = vm::finishEdit,
                     onDragCancel = vm::finishEdit,
                     onHorizontalDrag = { change, _ ->
                         change.consume()
 
-                        val fraction = (change.position.x / size.width.coerceAtLeast(1))
-                            .coerceIn(0f, 1f)
-
-                        val frame = (dragStart + fraction * dragSpan).toLong()
-
-                        when (mode) {
-                            1 -> vm.trim(
-                                minOf(frame, (vm.end - 240).coerceAtLeast(0)),
-                                vm.end
-                            )
-                            2 -> vm.trim(
-                                vm.start,
-                                maxOf(frame, vm.start + 240)
-                            )
-                            else -> vm.seek(frame)
+                        val x = change.position.x - gutter
+                        val fraction = (x / touch.width).coerceIn(0f, 1f)
+                        val delta = ((x - touch.x).toDouble() / touch.width * touch.span).roundToLong()
+                        when (touch.grab) {
+                            CropGrab.START -> vm.trim(touch.startFrame + delta, vm.selection.b)
+                            CropGrab.END -> vm.trim(vm.selection.a, touch.endFrame + delta)
+                            else -> vm.seekDisplay((touch.window + fraction * touch.span).toLong())
                         }
                     }
                 )
             }
+            .drawWithContent {
+                drawContent()
+                val width = size.width - 2 * gutter
+                val window = windowStart()
+                val a = (vm.selection.a - window) / viewSpan * width
+                val b = (vm.selection.b - window) / viewSpan * width
+                val grips = WaveGrips(a, b, width, half)
+                fun handle(cx: Float, left: Boolean) {
+                    if (cx.isFinite()) drawTrimGrip(gutter + cx, half, 38.dp.toPx(), left,
+                        foreground, colors.onPrimary)
+                }
+                handle(grips.left, true)
+                handle(grips.right, false)
+            }
+            .padding(horizontal = inset)
+            .clip(MaterialTheme.shapes.medium)
+            .background(background)
             .drawWithCache {
                 val width = size.width
                 val height = size.height
@@ -233,8 +269,8 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
 
                     for (index in from until minOf(to, count)) {
                         val frame = (index + .5) * total / count
-                        val shown = if (reverse && frame >= reverseStart && frame < reverseEnd) {
-                            ((reverseStart + (reverseEnd - frame)) / total * count).toInt().coerceIn(0, count - 1)
+                        val shown = if (mirror != null) {
+                            ((mirror.mirror(frame.toLong()) + .5) / total * count).toInt().coerceIn(0, count - 1)
                         } else index
                         val sample = shown * 3
                         positive = maxOf(positive, values[sample])
@@ -262,12 +298,14 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                     val px = grid.period * width / viewSpan
                     var stride = 1L
                     while (stride * px < 10.dp.toPx() && stride < 65536) stride *= 2L
-                    val base = if (reverse) reverseStart + reverseEnd - grid.phase else grid.phase
-                    val first = kotlin.math.ceil((viewStart - base) / (stride * grid.period)).toLong()
-                    val last = kotlin.math.floor((viewStart + cachedSpan - base) / (stride * grid.period)).toLong()
+                    val base = grid.phase
+                    val first = ceil(((if (reverse) 0f else viewStart) - base) / (stride * grid.period)).toLong()
+                    val last = floor(((if (reverse) total.toFloat() else viewStart + cachedSpan) - base) /
+                        (stride * grid.period)).toLong()
                     if (width > 0) for (i in first..last) {
-                        val frame = base + (i * stride) * grid.period
-                        if (reverse && (frame < reverseStart || frame > reverseEnd)) continue
+                        val raw = base + (i * stride) * grid.period
+                        val frame = mirror?.mirror(raw.roundToLong())?.toDouble() ?: raw
+                        if (frame < viewStart || frame > viewStart + cachedSpan) continue
                         val x = ((frame - viewStart) / viewSpan * width).toFloat()
                         val path = if (i % 4 == 0L) bars else ticks
                         path.moveTo(x, 0f)
@@ -280,7 +318,7 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                 // Place flags in source coordinates. Reversing only mirrors
                 // the selected part. Dense groups use just one flag per 5 dp.
                 val marks = vm.cues.entries.map { point ->
-                    val frame = cuePosition(point.frame, reverseStart, reverseEnd, reverse)
+                    val frame = mirror?.mirror(point.frame) ?: point.frame
                     (frame - viewStart) / viewSpan * width to cueColors[point.color]
                 }.filter { it.first in 0f..cachedWidth }.sortedBy { it.first }
                 val top = 7.dp.toPx()
@@ -298,9 +336,10 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                 onDrawBehind {
                     val dx = (windowStart() - viewStart) / viewSpan * width
                     translate(left = -dx) {
-                        val a = ((vm.start - viewStart) / viewSpan * width).toFloat()
-                        val b = ((vm.end - viewStart) / viewSpan * width).toFloat()
-                        val cursor = ((position.longValue - viewStart) / viewSpan * width).toFloat()
+                        val region = vm.selection
+                        val a = (region.a - viewStart) / viewSpan * width
+                        val b = (region.b - viewStart) / viewSpan * width
+                        val cursor = ((cursorFrame() - viewStart) / viewSpan * width).toFloat()
 
                         drawLine(
                             color = muted.copy(alpha = 0.18f),
@@ -315,27 +354,37 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                         }
                         drawPath(peaksPath, foreground.copy(alpha = 0.09f), style = stroke)
 
-                        clipRect(left = a, right = b) {
-                            drawPath(peaksPath, foreground.copy(alpha = 0.32f), style = stroke)
-                            drawPath(rmsPath, foreground.copy(alpha = 0.52f), style = stroke)
+                        fun audible(from: Float, to: Float) {
+                            if (to <= from || to <= dx || from >= dx + width) return
+                            clipRect(left = from, right = to) {
+                                drawPath(peaksPath, foreground.copy(alpha = 0.32f), style = stroke)
+                                drawPath(rmsPath, foreground.copy(alpha = 0.52f), style = stroke)
+                            }
+                            if (cursor > from) clipRect(left = from, right = minOf(cursor, to)) {
+                                drawPath(peaksPath, foreground.copy(alpha = 0.65f), style = stroke)
+                                drawPath(rmsPath, foreground, style = stroke)
+                            }
                         }
-
-                        clipRect(left = a, right = cursor.coerceIn(a, b)) {
-                            drawPath(peaksPath, foreground.copy(alpha = 0.65f), style = stroke)
-                            drawPath(rmsPath, foreground, style = stroke)
-                        }
-
-                        drawLine(foreground, Offset(a, 0f), Offset(a, height), 2.dp.toPx())
-                        drawLine(foreground, Offset(b, 0f), Offset(b, height), 2.dp.toPx())
+                        if (region.inside) {
+                            audible(0f, a)
+                            audible(b, cachedWidth)
+                            if (b > a) drawRect(colors.error.copy(alpha = .10f), Offset(a, 0f), Size(b - a, height))
+                        } else audible(a, b)
                         var previous = -Float.MAX_VALUE
                         for ((x, tint) in marks) {
                             if (x - previous < 5.dp.toPx()) continue
                             previous = x
-                            val color = if (x in a..b) tint else tint.copy(.48f)
+                            val color = if ((x >= a && x < b) != region.inside) tint else tint.copy(.48f)
                             drawLine(color.copy(alpha = color.alpha * .65f), Offset(x, top), Offset(x, height), 1.dp.toPx())
                             translate(left = x) { drawPath(flag, color) }
                         }
                         drawLine(foreground, Offset(cursor, 0f), Offset(cursor, height), 1.dp.toPx())
+                        val rail = 3.dp.toPx()
+                        fun edge(at: Float) {
+                            drawLine(foreground, Offset(at, 0f), Offset(at, height), rail)
+                        }
+                        edge(a - rail * .5f)
+                        edge(b + rail * .5f)
                     }
                 }
             }
@@ -346,12 +395,14 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
 fun LevelMeter(vm: StudioViewModel) {
     val colors = MaterialTheme.colorScheme
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var visible by remember { mutableStateOf(false) }
 
     val display = remember { mutableFloatStateOf(-48f) }
     val heldPeak = remember { mutableFloatStateOf(-48f) }
     var text by remember { mutableStateOf(appText(R.string.ui_db)) }
 
-    LaunchedEffect(vm.playing, lifecycle) {
+    LaunchedEffect(vm.playing, lifecycle, visible) {
+        if (!visible) return@LaunchedEffect
         if (!vm.playing) {
             display.floatValue = -48f
             heldPeak.floatValue = -48f
@@ -404,7 +455,7 @@ fun LevelMeter(vm: StudioViewModel) {
         }
     }
 
-    Column {
+    Column(Modifier.onVisibilityChanged(minFractionVisible = 0f) { visible = it }) {
         Canvas(modifier = Modifier.fillMaxWidth().height(7.dp)) {
             val width = size.width
             val height = size.height

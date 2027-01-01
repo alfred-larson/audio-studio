@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -52,9 +53,11 @@ internal fun LibraryHeading(
                     else appText(R.string.ui_the_list_will_close_when_a_track)
             }
         ) {
-            val bg = if (stay) colors.primary else androidx.compose.ui.graphics.Color.Transparent
+            val bg = if (stay) colors.primary else Color.Transparent
             val ink = if (stay) colors.onPrimary else colors.onSurfaceVariant
-            Box(Modifier.size(34.dp).clip(MaterialTheme.shapes.medium).background(bg),
+            val badge = if (stay && LocalAppearance.current.liquidGlass)
+                Modifier.insetGlass(bg.copy(LocalAppearance.current.actionTint)) else Modifier.background(bg)
+            Box(Modifier.size(34.dp).clip(MaterialTheme.shapes.medium).then(badge),
                 contentAlignment = Alignment.Center) {
                 StudioIcon(Glyph.Pin, if (stay) appText(R.string.ui_unpin_music) else appText(R.string.ui_pin_music),
                     Modifier.size(20.dp).rotate(if (stay) 0f else 35f), ink)
@@ -100,9 +103,10 @@ internal fun LibraryPlayback(vm: StudioViewModel, listen: () -> Unit, edit: () -
         else vm.artwork.artist ?: vm.currentTrack?.subtitle?.takeIf(String::isNotEmpty) ?: "Audio Studio"
 
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp).insetGlass(colors.primary.copy(.16f)),
         shape = MaterialTheme.shapes.medium,
-        color = colors.primaryContainer, contentColor = colors.onPrimaryContainer
+        color = if (LocalAppearance.current.liquidGlass) Color.Transparent else colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer
     ) {
         Column {
             Row(
@@ -131,7 +135,7 @@ internal fun LibraryPlayback(vm: StudioViewModel, listen: () -> Unit, edit: () -
                         StudioIcon(Glyph.Tune, appText(R.string.ui_open_editor), Modifier.size(21.dp))
                     }
                 }
-                FilledIconButton(enabled = enabled || vm.loading, onClick = vm::togglePlay) {
+                StudioActionButton(enabled = enabled || vm.loading, onClick = vm::togglePlay, playing = vm.shouldPlay) {
                     StudioIcon(if (vm.shouldPlay) Glyph.Pause else Glyph.PlayArrow,
                         if (vm.shouldPlay) appText(R.string.ui_pause) else appText(R.string.ui_cue_sheet_play), Modifier.size(24.dp))
                 }

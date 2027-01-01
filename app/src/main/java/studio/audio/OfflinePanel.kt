@@ -40,8 +40,8 @@ internal fun OfflineNotice(offline: OfflineAudio) {
                 SongTitle(active.phase + count + " · " + active.track.title, fontSize = 12.sp)
                 Spacer(Modifier.height(5.dp))
                 if (active.knownSize) {
-                    LinearProgressIndicator(progress = { active.progress }, modifier = Modifier.fillMaxWidth())
-                } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    StudioProgress(progress = { active.progress }, modifier = Modifier.fillMaxWidth())
+                } else StudioProgress(Modifier.fillMaxWidth())
             }
             IconButton(onClick = { offline.cancel(active.track.uri) }) {
                 StudioIcon(Glyph.Close, appText(R.string.ui_cancel_save))
@@ -65,7 +65,7 @@ internal fun OfflineNotice(offline: OfflineAudio) {
 @Composable
 internal fun OfflineBatch(offline: OfflineAudio, tracks: List<LibraryTrack>, close: () -> Unit) {
     val candidates = tracks.filter { it.remote && !offline.saved(it) && !offline.queued(it) }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_offline_panel_save_offline)) },
         text = {
@@ -95,7 +95,7 @@ internal fun ColumnScope.OfflinePanel(vm: StudioViewModel, play: (PlayRequest) -
     var confirm by remember { mutableStateOf(false) }
     fun close() { offline.opened = false }
     BackHandler(onBack = ::close)
-    if (confirm) AlertDialog(
+    if (confirm) StudioDialog(
         onDismissRequest = { confirm = false },
         title = { Text(appText(R.string.ui_delete_offline_copies)) },
         text = { Text(appText(R.string.ui_copies_use_links_playlists_and_your_open, space)) },

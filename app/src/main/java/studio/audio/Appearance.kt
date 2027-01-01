@@ -144,7 +144,8 @@ data class Appearance(
     val glassRimWidth: Int = 34,
     val panelBlur: Int = 0,
     val panelTilt: Boolean = false,
-    val parallax: Int = 35
+    val parallax: Int = 35,
+    val panelEntry: PanelEntry = PanelEntry()
 ) {
     val palette get() = if (dark) night else day
     val panelEffects get() = liquidGlass || panelBlur > 0
@@ -162,12 +163,12 @@ data class Appearance(
         // colour palettes current even when restoring the other mode's edits.
         val pair = saved?.takeIf { it.dark == next.dark && it.palette.look == StudioLook.LAVENDER }
             ?: lavender(next.dark)
-        return pair.copy(day = next.day, night = next.night, panelTilt = panelTilt, parallax = parallax)
+        return pair.copy(day = next.day, night = next.night, panelTilt = panelTilt, parallax = parallax, panelEntry = panelEntry)
     }
 
     fun withLook(look: StudioLook): Appearance {
         val design = when (look) {
-            StudioLook.LAVENDER -> return lavender(dark).copy(panelTilt = panelTilt, parallax = parallax)
+            StudioLook.LAVENDER -> return lavender(dark).copy(panelTilt = panelTilt, parallax = parallax, panelEntry = panelEntry)
             StudioLook.AMOLED -> LookDesign(VisualStyle.PARTICLES, 0, 0, glass = false)
             StudioLook.MIDNIGHT -> LookDesign(VisualStyle.AURORA, 1, 62, tint = 68)
             StudioLook.NEON -> LookDesign(VisualStyle.PLASMA, 1, 64, split = 38, tint = 72)
@@ -188,14 +189,14 @@ data class Appearance(
         // motion into a different look. Preserve device and accessibility choices.
         val source = if (palette.look == StudioLook.LAVENDER) Appearance(
             dark = dark, textScale = textScale, iconScale = iconScale, animations = animations,
-            panelTilt = panelTilt, parallax = parallax,
+            panelTilt = panelTilt, parallax = parallax, panelEntry = panelEntry,
             visuals = visuals.copy(response = 100, speed = 100)
         ) else this
         return source.copy(
             day = look.palette(false), night = look.palette(true),
             visuals = source.visuals.copy(style = design.style, preset = design.preset, matchTheme = true,
                 hue = 0, version = VisualVersion.CURRENT, brightness = design.brightness),
-            font = StudioFont.UNBOUNDED, radius = 32, buttonRadius = 32,
+            font = StudioFont.UNBOUNDED, radius = if (look == StudioLook.AMOLED) 26 else 32, buttonRadius = 32,
             iconStyle = IconStyle.ROUNDED, buttonStyle = ButtonStyle.FILLED, liquidGlass = design.glass,
             borders = true, glassDepth = design.depth, glassDispersion = design.split,
             glassTint = design.tint, glassRimWidth = design.width
@@ -213,8 +214,8 @@ data class Appearance(
                 response = if (dark) 200 else 100, speed = if (dark) 200 else 100
             ),
             particles = dark, particleDensity = if (dark) 250 else 100, particleSpeed = if (dark) 300 else 100,
-            liquidGlass = true, glassDepth = 180, glassDispersion = 100, glassHighlights = 100,
-            glassRimWidth = 164, glassTint = 33, panelBlur = 25,
+            liquidGlass = true, glassDepth = 82, glassDispersion = 32, glassHighlights = 100,
+            glassRimWidth = 24, glassTint = 30, panelBlur = 2,
             radius = 32, buttonRadius = 32, font = StudioFont.UNBOUNDED,
             animationSpeed = if (dark) 50 else 100
         )
@@ -310,7 +311,7 @@ class AppearanceStore(private val prefs: SharedPreferences) {
                 style = style,
                 preset = number("preset", v.preset, style.presets.indices),
                 response = number("response", v.response, 0..200),
-                brightness = number("brightness", v.brightness, 10..100),
+                brightness = number("brightness", v.brightness, 0..100),
                 hdr = prefs.getBoolean("look_hdr", v.hdr),
                 speed = number("speed", v.speed, 25..200),
                 fps = number("fps", v.fps).takeIf { it == 60 || it == 90 || it == 120 } ?: v.fps,
@@ -344,9 +345,26 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             // 6.30.1 wrote its on-by-default value even on unrelated edits.
             // Only a new explicit opt-in should start the motion sensor.
             panelTilt = prefs.getBoolean("look_panel_tilt_opt_in", false),
-            parallax = number("parallax", a.parallax, 0..100)
+            parallax = number("parallax", a.parallax, 0..100),
+            panelEntry = PanelEntry(
+                enabled = prefs.getBoolean("look_entry", false),
+                direction = readEnum("entry_direction", a.panelEntry.direction),
+                curve = readEnum("entry_curve", a.panelEntry.curve),
+                durationMs = number("entry_ms", a.panelEntry.durationMs, 100..1000),
+                travel = number("entry_travel", a.panelEntry.travel, 5..100),
+                staggerMs = number("entry_gap", a.panelEntry.staggerMs, 0..150)
+            )
         )
-        if (revision >= 627 || loaded.palette.look != StudioLook.LAVENDER) return loaded
+        if (!lavender) return loaded
+        // Upgrade the complete old preset only. A changed optical value, including
+        // an explicit zero blur, means the listener has tuned this material.
+        if (revision in 627 until 631 && loaded.liquidGlass && loaded.glassDepth == 180 &&
+            loaded.glassDispersion == 100 && loaded.glassHighlights == 100 &&
+            loaded.glassRimWidth == 164 && loaded.glassTint == 33 && loaded.panelBlur == 25) {
+            return loaded.copy(glassDepth = preset.glassDepth, glassDispersion = preset.glassDispersion,
+                glassRimWidth = preset.glassRimWidth, glassTint = preset.glassTint, panelBlur = preset.panelBlur)
+        }
+        if (revision >= 627) return loaded
         val migrated = if (revision < 624) migrateLegacy(loaded, previous) else loaded
         // Retain every edited slider. A custom swatch on either side is kept
         // even when the remaining settings match the old preset exactly.
@@ -406,7 +424,7 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             putInt("look_hue", v.hue)
             putBoolean("look_native", v.nativeResolution)
             putBoolean("look_liquid_glass", a.liquidGlass)
-            putInt("look_revision", 627)
+            putInt("look_revision", 631)
             putInt("look_glass_depth", a.glassDepth)
             putInt("look_glass_dispersion", a.glassDispersion)
             putInt("look_glass_highlights", a.glassHighlights)
@@ -415,6 +433,12 @@ class AppearanceStore(private val prefs: SharedPreferences) {
             putInt("look_panel_blur", a.panelBlur)
             putInt("look_parallax", a.parallax)
             putBoolean("look_panel_tilt_opt_in", a.panelTilt)
+            putBoolean("look_entry", a.panelEntry.enabled)
+            putString("look_entry_direction", a.panelEntry.direction.name)
+            putString("look_entry_curve", a.panelEntry.curve.name)
+            putInt("look_entry_ms", a.panelEntry.durationMs)
+            putInt("look_entry_travel", a.panelEntry.travel)
+            putInt("look_entry_gap", a.panelEntry.staggerMs)
             putBoolean("winter_snow", a.particles)
             putString("look_particle_style", a.particleStyle.name)
             putInt("look_density", a.particleDensity)

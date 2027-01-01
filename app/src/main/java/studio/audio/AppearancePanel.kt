@@ -34,7 +34,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -125,7 +124,7 @@ fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
             Box(Modifier.weight(1f).clipToBounds()) {
                 val tab = selected
                 tabs.SaveableStateProvider(tab.name) {
-                    LazyColumn(
+                    PanelColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -192,6 +191,11 @@ fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
                                 item("layout") { LayoutEntry(vm) }
                                 item("panels") { PanelControls(a, vm::changeAppearance) }
                                 item("buttons") { ButtonControls(a, vm::changeAppearance) }
+                                if (a.animations && !simple) {
+                                    item("panel-entry") {
+                                        EntryControls(a.panelEntry) { vm.changeAppearance(a.copy(panelEntry = it)) }
+                                    }
+                                }
                                 item("animations") {
                                     StudioCard {
                                         ToggleRow(appText(R.string.ui_haptic_feedback), vm.hapticsEnabled, onChange = vm::changeHaptics)
@@ -216,7 +220,7 @@ fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
                                         }
                                     }
                                 }
-                                items(StudioFont.entries, key = { it.name }) { font ->
+                                items(StudioFont.entries, key = { it.name }, contentType = { "font" }) { font ->
                                     FontSample(font, a.font == font) {
                                         haptics.click()
                                         vm.changeAppearance(a.copy(font = font))
@@ -235,9 +239,8 @@ fun AppearancePanel(vm: StudioViewModel, padding: PaddingValues) {
 @Composable
 private fun AppearanceTabs(current: AppearanceTab, select: (AppearanceTab) -> Unit) {
     val tabs = AppearanceTab.entries
-    val measurer = rememberTextMeasurer()
+    val measurer = LocalStudioMeasurer.current
     val style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold)
-    val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxWidth().padding(4.dp)) {
         val density = LocalDensity.current
         fun widths(size: Int) = tabs.map { tab ->
@@ -253,22 +256,9 @@ private fun AppearanceTabs(current: AppearanceTab, select: (AppearanceTab) -> Un
             for (row in tabs.chunked(columns)) {
                 val extra = ((available - row.sumOf { measured[it.ordinal].toDouble() }) / columns)
                     .toFloat().coerceAtLeast(0f)
-                Row(Modifier.fillMaxWidth()) {
-                    for (tab in row) {
-                        val on = current == tab
-                        Box(
-                            Modifier.weight(measured[tab.ordinal] + extra)
-                                .clip(MaterialTheme.shapes.medium)
-                                .background(if (on) colors.primary else Color.Transparent)
-                                .selectable(on, role = Role.Tab) { select(tab) }
-                                .heightIn(min = 44.dp)
-                                .padding(horizontal = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(tab.title, style = style, fontSize = if (compact) 12.sp else 13.sp,
-                                color = if (on) colors.onPrimary else colors.onSurface)
-                        }
-                    }
+                StudioSegments(row.map { measured[it.ordinal] + extra }, row.indexOf(current),
+                    Role.Tab, 44.dp, { select(row[it]) }) { index, ink ->
+                    Text(row[index].title, style = style, fontSize = if (compact) 12.sp else 13.sp, color = ink)
                 }
             }
         }
@@ -281,7 +271,7 @@ private fun Hint(text: String) {
 }
 
 @Composable
-private fun SettingSlider(
+internal fun SettingSlider(
     title: String, value: Int, range: IntRange, unit: String = "%", onChange: (Int) -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -289,7 +279,7 @@ private fun SettingSlider(
         Spacer(Modifier.width(6.dp))
         Text("$value$unit", fontFamily = LocalNumericFont.current, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
     }
-    Slider(
+    StudioSlider(
         value = value.toFloat(),
         onValueChange = { raw -> onChange(raw.roundToInt().coerceIn(range)) },
         valueRange = range.first.toFloat()..range.last.toFloat(),
@@ -341,7 +331,7 @@ private fun VisualChooser(
                 Hint(localText("Видео повторяется без звука.", "The video loops without sound.",
                     "Відео повторюється без звуку."))
             }
-            SettingSlider(appText(R.string.ui_background_brightness), v.brightness, 10..100) {
+            SettingSlider(appText(R.string.ui_background_brightness), v.brightness.coerceAtLeast(10), 10..100) {
                 update(a.copy(visuals = v.copy(brightness = it)))
             }
             return@StudioCard
@@ -422,7 +412,7 @@ private fun RenderControls(vm: StudioViewModel) {
         VisualStatus(vm.visualStats)
         ToggleRow(appText(R.string.ui_use_theme_colors), v.matchTheme) { change(v.copy(matchTheme = it)) }
         SettingSlider(appText(R.string.ui_hue_shift), v.hue, -180..180, "°") { change(v.copy(hue = it)) }
-        SettingSlider(appText(R.string.ui_background_brightness), v.brightness, 10..100) { change(v.copy(brightness = it)) }
+        SettingSlider(appText(R.string.ui_background_brightness), v.brightness, 0..100) { change(v.copy(brightness = it)) }
         SettingSlider(appText(R.string.ui_motion_speed), v.speed, 25..200) { change(v.copy(speed = it)) }
         ToggleRow(appText(R.string.ui_use_screen_resolution), v.nativeResolution) { change(v.copy(nativeResolution = it)) }
         if (!v.nativeResolution) Hint(appText(R.string.ui_adjust_background_resolution_automatically_to_maintain_the))
@@ -464,14 +454,14 @@ private fun PaletteControls(p: Palette, change: (Palette) -> Unit) {
             Box(Modifier.fillMaxWidth().height(38.dp).clip(MaterialTheme.shapes.small).background(p.backgroundBrush()))
             Spacer(Modifier.height(8.dp))
         }
-        ColorRow(appText(R.string.ui_background), p.start) { change(p.copy(start = it)) }
+        ColorRow(appText(R.string.ui_background), p.start, first = true) { change(p.copy(start = it)) }
         if (!simple && p.gradient != GradientMode.SOLID) {
             ColorRow(appText(R.string.ui_second_color), p.end) { change(p.copy(end = it)) }
         }
         ColorRow(appText(R.string.ui_accent), p.accent) { change(p.copy(accent = it)) }
         ColorRow(appText(R.string.ui_panels), p.panel) { change(p.copy(panel = it)) }
         ColorRow(appText(R.string.ui_icons), p.icons) { change(p.copy(icons = it)) }
-        ColorRow(appText(R.string.ui_text), p.text) { change(p.copy(text = it)) }
+        ColorRow(appText(R.string.ui_text), p.text, last = true) { change(p.copy(text = it)) }
         Spacer(Modifier.height(6.dp))
         Hint(appText(R.string.ui_contrast_adjusts_automatically_for_text_and_controls))
     }
@@ -480,10 +470,14 @@ private fun PaletteControls(p: Palette, change: (Palette) -> Unit) {
 private fun hex(rgb: Int) = String.format(Locale.ROOT, "%06X", rgb)
 
 @Composable
-private fun ColorRow(title: String, value: Int, onConfirm: (Int) -> Unit) {
+private fun ColorRow(
+    title: String, value: Int, first: Boolean = false, last: Boolean = false, onConfirm: (Int) -> Unit
+) {
     var editing by rememberSaveable { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable { editing = true }.heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().trackSurface(first, last, false).clickable { editing = true }
+            .then(if (LocalAppearance.current.expressive) Modifier.padding(horizontal = 12.dp) else Modifier)
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, Modifier.weight(1f), fontSize = 14.sp)
@@ -505,14 +499,14 @@ private fun ColorEditor(title: String, initial: Int, dismiss: () -> Unit, confir
     var text by rememberSaveable { mutableStateOf(hex(initial)) }
     val parsed = text.takeIf { it.length == 6 }?.toIntOrNull(16)
     val color = parsed ?: initial
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = dismiss,
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth().height(52.dp).clip(MaterialTheme.shapes.medium).background(rgb(color)))
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                StudioTextField(
                     value = text,
                     onValueChange = {
                         text = it.uppercase(Locale.ROOT).filter { ch -> ch in '0'..'9' || ch in 'A'..'F' }.take(6)
@@ -597,6 +591,7 @@ private fun ButtonControls(a: Appearance, update: (Appearance) -> Unit) {
 @Composable
 private fun FontSample(font: StudioFont, selected: Boolean, choose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val expressive = LocalAppearance.current.expressive
     Surface(
         modifier = Modifier.fillMaxWidth().studioGlass().selectable(selected, role = Role.RadioButton, onClick = choose),
         color = if (selected) colors.primaryContainer else studioPanelColor,
@@ -605,6 +600,15 @@ private fun FontSample(font: StudioFont, selected: Boolean, choose: () -> Unit) 
         border = if (selected) BorderStroke(1.5.dp, colors.primary) else studioPanelBorder
     ) {
         Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (expressive) {
+                Box(Modifier.size(48.dp).background(if (selected) colors.primary else colors.primaryContainer,
+                    if (selected) CircleShape else MaterialTheme.shapes.medium),
+                    contentAlignment = Alignment.Center) {
+                    Text("Aa", fontFamily = font.family, fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
+                        color = if (selected) colors.onPrimary else colors.onPrimaryContainer, maxLines = 1)
+                }
+                Spacer(Modifier.width(12.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(font.title, fontFamily = font.family, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Spacer(Modifier.height(6.dp))
@@ -627,7 +631,7 @@ private fun ResetAppearance(vm: StudioViewModel) {
         }
     }
     if (confirm) {
-        AlertDialog(
+        StudioDialog(
             onDismissRequest = { confirm = false },
             title = { Text(appText(R.string.ui_reset_appearance)) },
             text = { Text(appText(R.string.ui_restore_the_default_background_colors_and_fonts)) },

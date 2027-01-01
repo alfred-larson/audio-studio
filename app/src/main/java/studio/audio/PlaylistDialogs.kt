@@ -33,11 +33,11 @@ internal fun PlaylistNameDialog(
         if (editing == null) shelf.create(name, incoming) else shelf.rename(editing.id, name)
         close()
     }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(if (editing == null) appText(R.string.ui_new_playlist) else appText(R.string.ui_edit_name)) },
         text = {
-            OutlinedTextField(
+            StudioTextField(
                 value = name, onValueChange = { name = it.take(PLAYLIST_NAME_LIMIT) },
                 singleLine = true, label = { Text(appText(R.string.ui_name)) }, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -67,7 +67,7 @@ internal fun ChoosePlaylistDialog(shelf: LibraryShelf, tracks: List<LibraryTrack
         PlaylistNameDialog(shelf, incoming = tracks, close = close)
         return
     }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(if (project != null) appText(R.string.ui_play_project) else appText(R.string.ui_catalog_panel_add_to_playlist)) },
         text = {
@@ -128,7 +128,7 @@ internal fun FillPlaylistDialog(shelf: LibraryShelf, id: String, close: () -> Un
     val matching = matchingTracks(available, query)
     var selected by remember { mutableStateOf(emptySet<String>()) }
     val all = matching.isNotEmpty() && matching.all { it.uri in selected }
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = close,
         title = { Text(appText(R.string.ui_add_tracks)) },
         text = {
@@ -156,7 +156,7 @@ internal fun FillPlaylistDialog(shelf: LibraryShelf, id: String, close: () -> Un
                                     }.heightIn(min = 54.dp).padding(vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked, null)
+                                StudioChoiceMark(checked)
                                 Spacer(Modifier.width(12.dp))
                                 TrackLabels(Modifier.weight(1f), track.title, track.detail, scrollTitle = true)
                             }

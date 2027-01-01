@@ -52,7 +52,7 @@ internal fun SelectionBar(
                 StudioIcon(Glyph.QueueMusic, appText(R.string.ui_catalog_panel_add_to_playlist))
             }
         }
-        FilledIconButton(onClick = {
+        StudioActionButton(onClick = {
             shelf.playAll(OPEN_ALBUM, false, songs)?.let { close(); play(it) }
         }, enabled = count > 0 && !vm.exporting && !vm.restoring) {
             StudioIcon(Glyph.PlayArrow, appText(R.string.ui_play_selection))
@@ -61,7 +61,7 @@ internal fun SelectionBar(
             IconButton(onClick = { actions = true }, enabled = count > 0) {
                 StudioIcon(Glyph.More, appText(R.string.ui_selection_options))
             }
-            DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+            StudioMenu(expanded = actions, onDismissRequest = { actions = false }) {
                 if (compact) ActionItem(appText(R.string.ui_catalog_panel_add_to_playlist), Glyph.QueueMusic) { actions = false; choose = true }
                 ActionItem(appText(R.string.ui_selection_bar_play_next), Glyph.NextInQueue, songs.any { it.uri != vm.currentTrackUri }) {
                     actions = false

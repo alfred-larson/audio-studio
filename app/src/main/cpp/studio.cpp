@@ -126,7 +126,9 @@ Java_studio_audio_NativeAudio_configure(
     jboolean loop,
     jlong tail,
     jboolean immediate,
-    jboolean growing
+    jboolean growing,
+    jlong cutAt,
+    jlong cutFrames
 ) {
     auto* s = session(handle);
     if (!s) return;
@@ -146,11 +148,21 @@ Java_studio_audio_NativeAudio_configure(
         }
     }
 
-    if (!s->extend(end)) {
+    if (start < 0 || end <= start || cutAt < 0 || cutAt > end || cutFrames < 0 ||
+        cutFrames > std::numeric_limits<int64_t>::max() - end) {
+        fail(env, "Invalid audio selection");
+        return;
+    }
+    if (!s->extend(end + cutFrames)) {
         fail(env, "Не удалось прочитать новую часть аудио");
         return;
     }
-    s->engine->configure(params, start, end, loop, tail, immediate, growing);
+    const auto edit = s->engine->configure(params, start, end, loop, tail, immediate, growing, cutAt, cutFrames,
+        s->output ? s->output->position() : -1, s->output && s->output->queuedLoop());
+    if (s->output) {
+        s->output->applyEdit(edit);
+        if (edit.seek >= 0) s->previous.reset();
+    }
 }
 
 extern "C"

@@ -56,9 +56,11 @@ class AudioPlayer(
     }
 
     fun seek(frame: Long) {
-        val file = chain.current ?: return
-        file.seek.set(frame)
-        file.position = frame
+        chain.current?.reposition(frame)
+    }
+
+    internal fun reselect(next: EngineConfig, frame: Long) {
+        chain.current?.reselect(next, frame)
     }
 
     /** Allocate the incoming DSP off the audio thread. The UI controller
@@ -145,32 +147,20 @@ class AudioPlayer(
                     val nextConfig = active.config.get()
 
                     if (nextConfig !== lastConfig) {
-                        // Extending the buffered prefix is not a seek. Keep the
-                        // existing PCM queue and effect tails intact.
-                        val cropChanged = nextConfig.start != lastConfig.start ||
-                            (nextConfig.end != lastConfig.end &&
-                                !(lastConfig.growing && nextConfig.end > lastConfig.end))
-
+                        // Only the producer knows which part of the edit is
+                        // already buffered. Never rewind it to a UI snapshot.
                         nextConfig.applyTo(handle, immediate = false)
                         lastConfig = nextConfig
-
-                        if (cropChanged) {
-                            val current = active.position.coerceIn(
-                                nextConfig.start,
-                                nextConfig.end - 1
-                            )
-                            seekRequest.compareAndSet(-1L, current)
-                        }
                     }
 
                     val now = System.nanoTime()
 
                     if (seekRequest.get() >= 0 && now - lastSeek >= 25_000_000L) {
-                        val target = seekRequest.getAndSet(-1L)
+                        val target = active.takeSeek(lastConfig)
 
                         if (target >= 0) {
                             NativeAudio.seek(handle, target)
-                            active.position = target
+                            active.report(lastConfig, target)
                             lastSeek = now
                         }
                     }
@@ -207,7 +197,7 @@ class AudioPlayer(
                         }
 
                         0 -> {
-                            if (!chain.drained(id, active)) continue
+                            if (!chain.drained(id, active, lastConfig)) continue
                             active.position = lastConfig.end
                             completed = true
                             break
@@ -220,8 +210,8 @@ class AudioPlayer(
                     if (now - lastReport >= 5_000_000L) {
                         if (chain.valid(id)) {
                             if (seekRequest.get() < 0) {
-                                active.position = NativeAudio.playedPosition(handle)
-                                    .coerceIn(lastConfig.start, lastConfig.end)
+                                active.report(lastConfig, NativeAudio.playedPosition(handle)
+                                    .coerceIn(lastConfig.start, lastConfig.end))
                             }
 
                             peak = NativeAudio.outputPeak(handle)

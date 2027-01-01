@@ -12,24 +12,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-private fun ActionStrip(content: @Composable RowScope.() -> Unit) {
+private fun ActionStrip(connected: Boolean = false, content: @Composable RowScope.(Dp) -> Unit) {
     // At small widths or with lots of custom shortcuts, preserve 48 dp touch targets.
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
         Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = width),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically, content = content)
+            horizontalArrangement = if (connected) Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
+                else Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically) { content(width) }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun EditorTools(vm: StudioViewModel) {
     val scheme = MaterialTheme.colorScheme
@@ -39,29 +39,16 @@ internal fun EditorTools(vm: StudioViewModel) {
     ActionStrip {
         EditKey("undo", vm)
         EditKey("redo", vm)
-        Row(Modifier.clip(CircleShape).background(scheme.primary.copy(alpha = .09f)).selectableGroup()) {
-            for (second in listOf(false, true)) {
-                val letter = if (second) "B" else "A"
-                val chosen = second == edit.second
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape)
-                        .then(if (chosen) Modifier.background(scheme.primary) else Modifier)
-                        .semantics { selected = chosen; contentDescription = appText(R.string.ui_version, letter) }
-                        .combinedClickable(
-                            enabled = enabled, role = Role.Tab,
-                            hapticFeedbackEnabled = false,
-                            onLongClickLabel = appText(R.string.ui_copy_to_the_other_version),
-                            onLongClick = { haptics.click(); vm.copyTake() },
-                            onClick = {
-                                if (!chosen) { haptics.click(); vm.compareTake() }
-                                else vm.savedEffects.message(appText(R.string.ui_touch_and_hold_to_copy_settings))
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(letter, color = if (chosen) scheme.onPrimary else scheme.primary,
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
+        Box(Modifier.width(96.dp).clip(CircleShape).background(scheme.primary.copy(alpha = .09f)).selectableGroup()) {
+            val current = if (edit.second) 1 else 0
+            StudioSegments(listOf(1f, 1f), current, Role.Tab, 48.dp, onSelect = { index ->
+                if (index != current) { haptics.click(); vm.compareTake() }
+                else vm.savedEffects.message(appText(R.string.ui_touch_and_hold_to_copy_settings))
+            }, enabled = enabled, longPressLabel = appText(R.string.ui_copy_to_the_other_version),
+                longPress = { haptics.click(); vm.copyTake() },
+                descriptions = listOf(appText(R.string.ui_version, "A"), appText(R.string.ui_version, "B"))
+            ) { index, ink ->
+                Text(if (index == 0) "A" else "B", color = ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
         }
         EditKey("bypass", vm)
@@ -103,12 +90,7 @@ internal fun EditorMenu(vm: StudioViewModel, listen: () -> Unit, export: (() -> 
     if (cues) CueSheet(vm, audio) { cues = false }
     IconButton(onClick = { menu = true }) { StudioIcon(Glyph.More, appText(R.string.ui_track_options)) }
     if (!menu) return
-    ModalBottomSheet(onDismissRequest = { menu = false },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp),
-            bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp))) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = { menu = false }) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
             Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -133,9 +115,11 @@ internal fun EditorMenu(vm: StudioViewModel, listen: () -> Unit, export: (() -> 
 @Composable
 internal fun PlayerButtons(
     vm: StudioViewModel, zone: LayoutZone, open: (() -> Unit)? = null, library: () -> Unit,
-    listen: (() -> Unit)? = null, compact: Boolean = false
+    listen: (() -> Unit)? = null, compact: Boolean = false,
+    actions: List<String> = vm.layout.visible(zone)
 ) {
     val dock = zone == LayoutZone.DOCK
+    val watch = if (zone == LayoutZone.TRANSPORT) LocalEditorPlay.current else null
     val room = zone == LayoutZone.ROOM_BUTTONS
     val playSize = when {
         dock || compact -> 54.dp
@@ -147,13 +131,20 @@ internal fun PlayerButtons(
     val haptics = rememberPixelHaptics()
     var marks by rememberSaveable(vm.source?.pcm?.name) { mutableStateOf(false) }
     if (marks) vm.source?.let { CueSheet(vm, it) { marks = false } }
-    ActionStrip {
-        for (id in vm.layout.visible(zone)) key(id) {
+    val connected = !dock && !compact && LocalAppearance.current.expressive
+    ActionStrip(connected) { width ->
+        val keys = actions.count { it in transportKeys }
+        val hasPlay = "play" in actions
+        val free = width - 2.dp * (actions.size - 1).coerceAtLeast(0) -
+            48.dp * (actions.size - keys - if (hasPlay) 1 else 0) - if (hasPlay) playSize else 0.dp
+        val gap = if (connected && hasPlay) ((free - 48.dp * keys) / 2f).coerceIn(0.dp, 6.dp) else 0.dp
+        val keyWidth = if (connected) ((free - gap * 2f) / keys.coerceAtLeast(1)).coerceIn(48.dp, 66.dp) else null
+        for ((index, id) in actions.withIndex()) key(id) {
             when (id) {
                 "play" -> StudioActionButton(!vm.busy || vm.loading, {
                     haptics.click()
                     if (vm.source == null) open?.invoke() else vm.togglePlay()
-                }, Modifier.size(playSize)) {
+                }, Modifier.padding(horizontal = gap).size(playSize).then(watch ?: Modifier), playing = vm.shouldPlay) {
                     val (icon, label) = when {
                         vm.source == null -> Glyph.Add to appText(R.string.ui_choose_file)
                         vm.shouldPlay -> Glyph.Pause to appText(R.string.ui_pause)
@@ -161,24 +152,28 @@ internal fun PlayerButtons(
                     }
                     StudioIcon(icon, label, Modifier.size(if (room) 36.dp else if (dock) 30.dp else 34.dp))
                 }
-                "start" -> IconButton(enabled = enabled, onClick = { vm.seek(vm.start) }) {
+                "start" -> TransportKey(actions, index, keyWidth, enabled, { vm.seek(vm.start) }) {
                     StudioIcon(Glyph.SkipPrevious, appText(R.string.ui_go_to_start))
                 }
-                "rewind" -> IconButton(enabled = enabled, onClick = { vm.move(-5) }) {
-                    StudioIcon(Glyph.Replay5, appText(R.string.ui_back_5_seconds))
+                "rewind" -> TransportKey(actions, index, keyWidth, enabled, { vm.move(-5) }) {
+                    StudioIcon(Glyph.Replay5, appText(R.string.ui_back_5_seconds), Modifier.size(if (room) 32.dp else 31.dp))
                 }
-                "forward" -> IconButton(enabled = enabled, onClick = { vm.move(5) }) {
-                    StudioIcon(Glyph.Forward5, appText(R.string.ui_forward_5_seconds))
+                "forward" -> TransportKey(actions, index, keyWidth, enabled, { vm.move(5) }) {
+                    StudioIcon(Glyph.Forward5, appText(R.string.ui_forward_5_seconds), Modifier.size(if (room) 32.dp else 31.dp))
                 }
-                "repeat" -> IconButton(enabled = enabled, onClick = vm::cycleRepeat) {
+                "repeat" -> TransportKey(actions, index, keyWidth, enabled, vm::cycleRepeat,
+                    active = vm.repeatMode != RepeatMode.OFF) {
                     StudioIcon(if (vm.repeatMode == RepeatMode.TRACK) Glyph.RepeatOne else Glyph.Repeat,
-                        vm.repeatMode.title, tint = if (vm.repeatMode != RepeatMode.OFF)
-                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        vm.repeatMode.title, tint = when {
+                            connected -> LocalContentColor.current
+                            vm.repeatMode != RepeatMode.OFF -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        })
                 }
-                "previous" -> IconButton(enabled = canSwitch, onClick = { haptics.click(); vm.previousTrack() }) {
+                "previous" -> TransportKey(actions, index, keyWidth, canSwitch, { haptics.click(); vm.previousTrack() }) {
                     StudioIcon(Glyph.SkipPrevious, appText(R.string.ui_previous_track), Modifier.size(if (room) 32.dp else 24.dp))
                 }
-                "next" -> IconButton(enabled = canSwitch && vm.nextAvailable, onClick = { haptics.click(); vm.nextTrack() }) {
+                "next" -> TransportKey(actions, index, keyWidth, canSwitch && vm.nextAvailable, { haptics.click(); vm.nextTrack() }) {
                     StudioIcon(Glyph.SkipNext, appText(R.string.ui_next_track), Modifier.size(if (room) 32.dp else 24.dp))
                 }
                 "library" -> IconButton(onClick = { haptics.click(); library() }) {

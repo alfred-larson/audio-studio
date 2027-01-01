@@ -5,19 +5,24 @@ import java.util.Locale
 internal data class CaptionSpan(val at: Long, val until: Long, val text: String, val words: List<WordMark>)
 
 /**
- * The editor's crop is half-open and uses the original 48 kHz clock.
- * Map each boundary into the rendered file, with precisely the same inverse
- * as the playback engine. Echo / reverb tails have no new words.
+ * The engine clocks a joined clip at 48 kHz. Map original cue boundaries
+ * onto that clock before applying reverse or speed automation. A line
+ * wholly inside a cut then has zero length. Tails have no new words.
  */
 internal fun TimedText.rendered(
-    start: Long, end: Long, params: DoubleArray, correction: Int
+    start: Long, end: Long, params: DoubleArray, correction: Int,
+    cutAt: Long = 0L, cutFrames: Long = 0L
 ): List<CaptionSpan> {
     require(start >= 0L && end > start)
     if (!synced) return emptyList()
     val backwards = params[Param.REVERSE] > .5
     val curve = SpeedSweep.active(params)
     val length = end - start
-    fun frame(ms: Long) = ((ms + correction) * (SAMPLE_RATE / 1000)).coerceIn(start, end)
+    fun sourceFrame(ms: Long) = (ms + correction) * (SAMPLE_RATE / 1000)
+    fun frame(ms: Long): Long {
+        val source = sourceFrame(ms)
+        return (source - (source - cutAt).coerceIn(0, cutFrames)).coerceIn(start, end)
+    }
     fun whenPlayed(position: Long): Long {
         val x = position.coerceIn(0, length).toDouble()
         val elapsed = curve?.elapsed(x) ?: (x / params[Param.SPEED])
@@ -36,6 +41,7 @@ internal fun TimedText.rendered(
         // complete readable lines in reverse order when audio is reversed.
         val words: List<WordMark> = if (backwards || cue.words.isEmpty()) emptyList() else buildList {
             for (word in cue.words) {
+                if (cutFrames > 0 && sourceFrame(word.ms) in cutAt until cutAt + cutFrames) continue
                 val pos = frame(word.ms)
                 if (pos >= last || word.start >= cue.text.length) break
                 val at = whenPlayed(pos - start)

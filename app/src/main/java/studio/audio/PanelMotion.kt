@@ -26,7 +26,7 @@ import kotlin.math.*
 
 /** Android RenderNode applies Y before X. Its camera distance is expressed in
  * 72-pixel units. The GL vertex shader uses the same projection in dp. */
-internal class PanelPose(x: Float, y: Float) {
+internal class PanelPose(val x: Float, y: Float) {
     private val yaw = -.118f * x
     private val pitch = .118f * y
     val rotationX = pitch * (180f / PI.toFloat())

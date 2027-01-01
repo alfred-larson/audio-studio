@@ -49,8 +49,7 @@ internal data class MonitorOptions(
 @Composable
 internal fun MonitorSheet(vm: StudioViewModel, close: () -> Unit) {
     val options = vm.monitorOptions
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().nestedScroll(LibraryScrollBoundary)
             .draggable(rememberDraggableState { }, Orientation.Vertical)
             .navigationBarsPadding().verticalScroll(rememberScrollState())
@@ -131,7 +130,8 @@ internal fun OutputMonitor(
     val action = if (!large) appText(R.string.ui_visualizer_mode) else if (playing) appText(R.string.ui_pause) else appText(R.string.ui_play)
     Surface(onClick = open, modifier = modifier.studioGlass().semantics { contentDescription = action },
         shape = MaterialTheme.shapes.large, color = studioPanelColor, border = studioPanelBorder) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp).graphicsLayer(),
+            verticalAlignment = Alignment.CenterVertically) {
             if (field != null) {
                 StereoPlot(field, revision, large, Modifier.weight(if (large) 1.15f else .42f).fillMaxHeight())
                 Spacer(Modifier.width(14.dp))

@@ -23,7 +23,8 @@ internal fun projectWave(wave: FloatArray): IntArray {
 internal fun SavedSession.matchesProject(stored: SavedSession): Boolean {
     val other = notes.alternate
     val theirs = stored.notes.alternate
-    return start == stored.start && end == stored.end && params.contentEquals(stored.params) &&
+    return start == stored.start && end == stored.end && removeInside == stored.removeInside &&
+        params.contentEquals(stored.params) &&
         bypass == stored.bypass && keepTail == stored.keepTail && options == stored.options &&
         tags == stored.tags &&
         (track?.startsWith(PROJECT_REF) == true || (repeat == RepeatMode.TRACK) == (stored.repeat == RepeatMode.TRACK)) &&

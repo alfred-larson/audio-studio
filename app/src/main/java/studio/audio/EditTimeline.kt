@@ -6,14 +6,21 @@ internal class EditPoint(
     val start: Long,
     val end: Long?,
     val bypass: Boolean,
-    val keepTail: Boolean
+    val keepTail: Boolean,
+    val removeInside: Boolean = false
 ) {
-    fun independentCopy() = EditPoint(values.copyOf(), start, end, bypass, keepTail)
+    fun independentCopy() = EditPoint(values.copyOf(), start, end, bypass, keepTail, removeInside)
 
     fun same(other: EditPoint): Boolean = start == other.start && end == other.end &&
-        bypass == other.bypass && keepTail == other.keepTail && values.contentEquals(other.values)
+        removeInside == other.removeInside && bypass == other.bypass && keepTail == other.keepTail &&
+        values.contentEquals(other.values)
 
     fun bounds(frames: Long): Pair<Long, Long> {
+        if (removeInside && frames > 0L) {
+            val from = start.coerceIn(0, frames)
+            val last = if (from == 0L) frames - 1 else frames
+            return from to (end ?: frames).coerceIn(from, last)
+        }
         val minimum = minOf(frames, 240L)
         val from = start.coerceIn(0L, frames - minimum)
         val to = (end ?: frames).coerceIn(from + minimum, frames)

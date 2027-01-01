@@ -1,7 +1,6 @@
 package studio.audio
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.widget.FrameLayout
@@ -21,6 +20,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -88,7 +88,8 @@ internal object VisualCapture {
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun Display?.hdrTransfers(): List<Int> {
     if (this == null || Build.VERSION.SDK_INT < 33) return emptyList()
-    val types = if (Build.VERSION.SDK_INT >= 34) mode.supportedHdrTypes else hdrCapabilities.supportedHdrTypes
+    val types = if (Build.VERSION.SDK_INT >= 34) mode.supportedHdrTypes
+        else hdrCapabilities?.supportedHdrTypes ?: return emptyList()
     return buildList {
         if (Display.HdrCapabilities.HDR_TYPE_HDR10 in types || Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS in types) add(C.COLOR_TRANSFER_ST2084)
         if (Display.HdrCapabilities.HDR_TYPE_HLG in types) add(C.COLOR_TRANSFER_HLG)
@@ -111,7 +112,9 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
     val selected = vm.backdrop.selected
     val theme = LocalAppearance.current
     val appearance = remember(theme, selected) {
-        if (selected == null) theme
+        // A zero-brightness wallpaper is a solid palette, even when the
+        // controls still need the panel shader. Don't run an invisible effect.
+        if (selected == null && theme.visuals.brightness > 0) theme
         else theme.copy(visuals = theme.visuals.copy(enabled = false, hdr = false))
     }
     // Reduce background pixel cost under heat without lowering the window refresh rate.
@@ -184,7 +187,7 @@ fun StudioBackdrop(vm: StudioViewModel, thermal: Int) {
         BackgroundParticles(
             enabled = visible && appearance.particles,
             style = appearance.particleStyle,
-            dark = appearance.dark,
+            palette = appearance.palette,
             densityPercent = appearance.particleDensity,
             speedPercent = appearance.particleSpeed,
             fps = v.fps,
@@ -211,7 +214,6 @@ private class BackgroundSurface(
     private var texture: TextureView? = null
     private var suppliedSurface: Surface? = null
     private var lens: FrameGlass? = null
-    private var needsLens = false
     private var disposed = false
     private lateinit var appearance: Appearance
     private var hdr = emptyList<Int>()
@@ -230,18 +232,24 @@ private class BackgroundSurface(
             renderer?.redraw()
         }
     }
+    // Compose can move a whole list while reusing the AndroidView's display
+    // list. Its dispatchDraw is therefore not a frame boundary for glass.
+    // Submit positions before the window draws. A single main-queue callback
+    // also covers changes during draw (control lenses) and cached traversals.
+    private var windowTree: ViewTreeObserver? = null
+    private val beforeDraw = ViewTreeObserver.OnPreDrawListener {
+        submitBounds()
+        true
+    }
+    private var posted = false
+    private val afterLayout = Runnable {
+        posted = false
+        submitBounds()
+    }
     private val boundsChanged: () -> Unit = {
-        if (texture != null) {
-            // The overlay can move 120 times a second even on a static scene.
-            // No GL render or roundtrip to a Handler is needed for scrolling.
-            if (!needsLens) {
-                needsLens = true
-                invalidate()
-            }
-        } else if (!boundsPending) {
+        if (!disposed && renderer != null) {
             boundsPending = true
-            // Publish during this draw so all visible cards move together.
-            invalidate()
+            if (!posted) posted = post(afterLayout)
         }
     }
 
@@ -281,21 +289,19 @@ private class BackgroundSurface(
         post { if (!disposed) fallback() }
     }
 
-    override fun dispatchDraw(canvas: Canvas) {
-        if (boundsPending && !disposed) {
-            boundsPending = false
-            panes.publish()
-            if (!appearance.visuals.enabled && !appearance.sceneParticles) renderer?.redraw()
-        }
-        if (needsLens && Build.VERSION.SDK_INT >= 33 && !disposed) {
-            needsLens = false
+    private fun submitBounds() {
+        if (!boundsPending || disposed || renderer == null) return
+        boundsPending = false
+        val snapshot = panes.publish()
+        if (texture != null && Build.VERSION.SDK_INT >= 33) {
             try {
-                lens?.apply(this, panes.publish(), appearance)
+                lens?.apply(this, snapshot, appearance)
             } catch (error: Exception) {
                 rejectLens(error)
             }
+        } else if (!appearance.visuals.enabled && !appearance.sceneParticles) {
+            renderer?.redraw()
         }
-        super.dispatchDraw(canvas)
     }
 
     fun configure(next: Appearance, maxScale: Int) {
@@ -416,9 +422,10 @@ private class BackgroundSurface(
             onFailure = { source -> post { if (renderer === source) fallback() } }
         ).also {
             renderer = it
+            windowTree = viewTreeObserver.also { it.addOnPreDrawListener(beforeDraw) }
             panes.onBoundsChanged = boundsChanged
             panes.onPoseChanged = poseChanged
-            if (texture == null) panes.publish()
+            if (texture == null) panes.publish() else boundsChanged()
         }
         worker.resize(width, height, this.width.coerceAtLeast(1) / resources.displayMetrics.density, scalePercent)
     }
@@ -435,6 +442,12 @@ private class BackgroundSurface(
     private fun detachScene() {
         val old = renderer
         renderer = null
+        // A detached view can already return a different observer.
+        windowTree?.takeIf { it.isAlive }?.removeOnPreDrawListener(beforeDraw)
+        windowTree = null
+        removeCallbacks(afterLayout)
+        posted = false
+        boundsPending = false
         if (panes.onBoundsChanged === boundsChanged) panes.onBoundsChanged = null
         if (panes.onPoseChanged === poseChanged) panes.onPoseChanged = null
         old?.stop()
@@ -495,8 +508,10 @@ private class BackgroundRenderer(
     private var lens: GlProgram? = null
     private var blur: PanelBlur? = null
     private var particles: GlProgram? = null
+    private val particleUniforms = IntArray(4)
+    private var snowTexture = 0
     private val sprites = FloatArray(95 * 4)
-    private val lensUniforms = IntArray(8)
+    private val lensUniforms = IntArray(11)
     private var nodes = 0
     private var texture = 0
     private var framebuffer = 0
@@ -650,7 +665,12 @@ private class BackgroundRenderer(
                             fluids[options.version] = FluidMetal(source("screen.vert"), source(shader), width, height, turbulent)
                         } catch (error: Exception) {
                             Log.w("StudioVisuals", "Fluid targets unavailable; using procedural metal", error)
-                            while (glGetError() != GL_NO_ERROR) Unit
+                            // A lost context can keep returning errors. Let the
+                            // render loop's failure handler release it in that case.
+                            var pending = 0
+                            while (glGetError() != GL_NO_ERROR) {
+                                check(++pending < 16) { "Persistent OpenGL errors after fluid setup" }
+                            }
                             fluidUnavailable = true
                         }
                     }
@@ -661,7 +681,7 @@ private class BackgroundRenderer(
                     }
                 }
                 renderedBounds = bounds
-                val glass = bakeGlass && a.panelEffects && bounds.size >= 8 && bounds[0] > 0f && bounds[1] > 0f
+                val glass = bakeGlass && a.panelEffects && bounds.size >= GLASS_HEADER + FLOATS_PER_PANE && bounds[0] > 0f && bounds[1] > 0f
                 val scaled = width != outputWidth || height != outputHeight
                 if (glass || scaled) bindScene() else {
                     glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -795,35 +815,62 @@ private class BackgroundRenderer(
 
     private fun drawParticles(physics: ParticlePhysics, a: Appearance, dt: Float) {
         val count = physics.count(a.particleDensity)
-        physics.advance(dt * a.particleSpeed * .01f, widthDp, widthDp * height / width, count, panes.gravity)
+        physics.advance(dt * a.particleSpeed * .01f, widthDp, widthDp * height / width, count,
+            panes.gravity, panes.scrollDp, dt)
         for (i in 0 until count) {
             val p = physics.particles[i]
             sprites[i * 4] = p.x
             sprites[i * 4 + 1] = p.y
-            sprites[i * 4 + 2] = p.radius / widthDp * (if (p.crystal && physics.style == ParticleStyle.SNOW) -1f else 1f)
-            sprites[i * 4 + 3] = if (physics.style == ParticleStyle.PIXELS) {
-                PixelStar.frames[p.starFrame] + p.alpha * .5f
-            } else p.alpha
+            val flake = physics.style == ParticleStyle.SNOW && p.crystal >= 0
+            sprites[i * 4 + 2] = p.radius / widthDp * (if (flake) -1f else 1f)
+            sprites[i * 4 + 3] = when {
+                flake -> SnowCrystals.pose(p.crystal, p.sway, p.alpha)
+                physics.style == ParticleStyle.PIXELS -> PixelStar.frames[p.starFrame] + p.alpha * .5f
+                else -> p.alpha
+            }
         }
         val dark = a.dark
-        val program = particles ?: GlProgram(source("particles.vert"), source("particles.frag")).also { particles = it }
+        val program = particles ?: GlProgram(source("particles.vert"), source("particles.frag")).also {
+            it.use()
+            particleUniforms[0] = it.getUniformLocation("uSprites[0]")
+            particleUniforms[1] = it.getUniformLocation("uStyle")
+            particleUniforms[2] = it.getUniformLocation("uSize")
+            particleUniforms[3] = it.getUniformLocation("uColor")
+            glUniform1i(it.getUniformLocation("uSnow"), 5)
+            particles = it
+        }
+        if (physics.style == ParticleStyle.SNOW && snowTexture == 0) {
+            // Dedicated unit, like the immutable scene noise on unit 4.
+            val id = IntArray(1)
+            glGenTextures(1, id, 0)
+            snowTexture = id[0]
+            glActiveTexture(GL_TEXTURE5)
+            glBindTexture(GL_TEXTURE_2D, snowTexture)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+            android.opengl.GLUtils.texImage2D(GL_TEXTURE_2D, 0, SnowCrystals.atlas, 0)
+            glGenerateMipmap(GL_TEXTURE_2D)
+            glActiveTexture(GL_TEXTURE0)
+        }
         program.use()
-        glUniform4fv(program.getUniformLocation("uSprites[0]"), count, sprites, 0)
-        glUniform1i(program.getUniformLocation("uStyle"), physics.style.code)
-        glUniform1f(program.getUniformLocation("uWidth"), width.toFloat())
-        val color = program.getUniformLocation("uColor")
+        glUniform4fv(particleUniforms[0], count, sprites, 0)
+        glUniform1i(particleUniforms[1], physics.style.code)
+        glUniform2f(particleUniforms[2], width.toFloat(), height.toFloat())
+        val color = particleUniforms[3]
         // The scene is already encoded; use SDR white (203 nits) for HDR particles.
         when (transfer) {
             C.COLOR_TRANSFER_ST2084 -> if (dark) glUniform3f(color, .581f, .581f, .581f) else glUniform3f(color, .362f, .382f, .437f)
             C.COLOR_TRANSFER_HLG -> if (dark) glUniform3f(color, .75f, .75f, .75f) else glUniform3f(color, .348f, .382f, .489f)
             else -> {
-                val rgb = physics.style.rgb(dark)
+                val rgb = physics.style.rgb(a.palette)
                 glUniform3f(color, (rgb shr 16) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
             }
         }
         glEnable(GL_BLEND)
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE)
-        glDrawArrays(GL_POINTS, 0, count)
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count)
         glDisable(GL_BLEND)
     }
 
@@ -849,17 +896,23 @@ private class BackgroundRenderer(
             lensUniforms[5] = it.getUniformLocation("uFiltered")
             lensUniforms[6] = it.getUniformLocation("uLean")
             lensUniforms[7] = it.getUniformLocation("uRotation")
+            lensUniforms[8] = it.getUniformLocation("uProfile[0]")
+            lensUniforms[9] = it.getUniformLocation("uAnchor[0]")
+            lensUniforms[10] = it.getUniformLocation("uFade")
             lens = it
         }
         program.use()
-        val count = (bounds.size - 2) / 6
+        val count = (bounds.size - GLASS_HEADER) / FLOATS_PER_PANE
         glUniform4f(lensUniforms[0], bounds[0], bounds[1], a.radius.toFloat(), count.toFloat())
         glUniform2f(lensUniforms[1], outputWidth.toFloat(), outputHeight.toFloat())
         if (a.liquidGlass) glUniform4f(lensUniforms[2], a.glassDepth * .01f, a.glassDispersion * .01f,
             a.glassHighlights * if (transfer == C.COLOR_TRANSFER_SDR) .0038f else .0012f, a.glassRimWidth.toFloat())
         else glUniform4f(lensUniforms[2], 0f, 0f, 0f, 0f)
-        glUniform4fv(lensUniforms[3], count, bounds, 2)
-        glUniform2fv(lensUniforms[4], count, bounds, 2 + count * 4)
+        glUniform2f(lensUniforms[10], bounds[2], bounds[3])
+        glUniform4fv(lensUniforms[3], count, bounds, GLASS_HEADER)
+        glUniform4fv(lensUniforms[4], count, bounds, GLASS_HEADER + count * 4)
+        glUniform2fv(lensUniforms[8], count, bounds, GLASS_HEADER + count * 8)
+        glUniform3fv(lensUniforms[9], count, bounds, GLASS_HEADER + count * 10)
         val pose = panes.pose
         glUniform3f(lensUniforms[6], pose.shiftX, pose.px, pose.py)
         glUniform3f(lensUniforms[7], pose.xx, pose.yx, pose.yy)
@@ -869,7 +922,7 @@ private class BackgroundRenderer(
         glBindTexture(GL_TEXTURE_2D, filtered)
         glUniform1i(lensUniforms[5], 1)
         glActiveTexture(GL_TEXTURE0)
-        // One untouched backdrop and at most sixteen tightly clipped panes.
+        // One instanced draw, including all visible control lenses.
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count + 1)
     }
 
@@ -924,6 +977,7 @@ private class BackgroundRenderer(
                 backdrop?.close()
                 programs.evictAll()
                 if (nodes != 0) glDeleteTextures(1, intArrayOf(nodes), 0)
+                if (snowTexture != 0) glDeleteTextures(1, intArrayOf(snowTexture), 0)
                 if (texture != 0) releaseScene()
                 runCatching { lens?.delete() }
                 runCatching { particles?.delete() }

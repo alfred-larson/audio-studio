@@ -88,7 +88,13 @@ class StudioSoundcloudIE(SoundcloudIE, plugin_name='studio'):
             info = dict(info, downloadable=False)
         result = super()._extract_info_dict(info, *args, **kwargs)
         formats = result.get('formats') or []
-        if not preview and formats and all('preview' in f['format_id'] for f in formats):
+        if info.get('policy') == 'SNIP':
+            # A clipped stream is not always tagged in its URL. Keep the provider's
+            # explicit excerpt flag even when the format name looks like full audio.
+            for fmt in formats:
+                if 'preview' not in fmt.get('format_id', ''):
+                    fmt['format_id'] = fmt.get('format_id', '') + '_preview'
+        if not preview and formats and all('preview' in f.get('format_id', '') for f in formats):
             raise ExtractorError('SoundCloud preview only', expected=True)
         return result
 

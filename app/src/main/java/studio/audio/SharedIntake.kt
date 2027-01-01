@@ -91,7 +91,7 @@ internal fun SharedIntake(
         return
     }
 
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = dismiss,
         title = { Text(when (item) {
             is SharedContent.Playlist -> appText(R.string.ui_import_m3u)
@@ -115,7 +115,7 @@ internal fun SharedIntake(
                     else -> appText(R.string.ui_choose_an_audio_file_m3u_playlist_direct)
                 }, maxLines = 12, overflow = TextOverflow.Ellipsis)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (pending || vm.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (pending || vm.restoring) StudioProgress(Modifier.fillMaxWidth())
                 if (vm.exporting) Text(appText(R.string.ui_wait_for_the_export_to_finish), style = MaterialTheme.typography.bodySmall)
             }
         },

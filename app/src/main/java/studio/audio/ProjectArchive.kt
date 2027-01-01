@@ -89,6 +89,7 @@ internal object ProjectArchive {
         val edit = decodeSession(json, frames)
         require(SoundPreset.validParams(edit.params))
         require(edit.start == json.getLong("start") && edit.end == json.getLong("end"))
+        require(edit.removeInside == json.optBoolean("remove_inside"))
         require((edit.bpm == 0.0 || edit.bpm in BeatGrid.MIN..BeatGrid.MAX) &&
             edit.anchor in 0.0..frames.toDouble())
         val notes = json.optJSONObject("notes")

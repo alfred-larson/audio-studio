@@ -9,7 +9,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -27,7 +32,7 @@ import kotlin.math.*
 internal fun BackgroundParticles(
     enabled: Boolean,
     style: ParticleStyle,
-    dark: Boolean,
+    palette: Palette,
     densityPercent: Int,
     speedPercent: Int,
     fps: Int,
@@ -70,7 +75,8 @@ internal fun BackgroundParticles(
                     }
 
                     previous = time
-                    physics.advance(dt * speedFactor, view.width / density, view.height / density, count, panes.gravity)
+                    physics.advance(dt * speedFactor, view.width / density, view.height / density, count,
+                        panes.gravity, panes.scrollDp, dt)
                     revision.intValue++
                 }
             } finally {
@@ -79,12 +85,12 @@ internal fun BackgroundParticles(
         }
     }
 
-    if (scene == null) ParticleCanvas(physics, count, revision, dark, modifier)
+    if (scene == null) ParticleCanvas(physics, count, revision, palette, modifier)
 }
 
 @Composable
-private fun ParticleCanvas(physics: ParticlePhysics, count: Int, revision: IntState, dark: Boolean, modifier: Modifier) {
-    val color = Color(physics.style.rgb(dark) or 0xff000000.toInt())
+private fun ParticleCanvas(physics: ParticlePhysics, count: Int, revision: IntState, palette: Palette, modifier: Modifier) {
+    val color = Color(physics.style.rgb(palette) or 0xff000000.toInt())
     val star = remember {
         Path().apply {
             moveTo(0f, -1f)
@@ -96,12 +102,10 @@ private fun ParticleCanvas(physics: ParticlePhysics, count: Int, revision: IntSt
         }
     }
 
-    val directions = remember {
-        Array(6) { index ->
-            val angle = Math.PI * index / 3.0
-            Offset(cos(angle).toFloat(), sin(angle).toFloat())
-        }
+    val snow = remember(physics.style) {
+        if (physics.style == ParticleStyle.SNOW) SnowCrystals.atlas.asImageBitmap() else null
     }
+    val tint = remember(color) { ColorFilter.tint(color) }
 
     Canvas(modifier = modifier.graphicsLayer()) {
         revision.intValue
@@ -119,12 +123,21 @@ private fun ParticleCanvas(physics: ParticlePhysics, count: Int, revision: IntSt
             val paint = color.copy(alpha = particle.alpha)
 
             when (physics.style) {
-                ParticleStyle.SNOW -> if (particle.crystal) {
-                    for (direction in directions) {
-                        drawLine(paint, center, center + direction * (radius * 1.8f),
-                            strokeWidth = .55f * densityScale, cap = StrokeCap.Round)
+                ParticleStyle.SNOW -> if (particle.crystal >= 0 && snow != null) {
+                    val side = SnowCrystals.TILE
+                    val scale = radius / SnowCrystals.RADIUS
+                    val tile = IntOffset(particle.crystal % SnowCrystals.COLUMNS * side,
+                        particle.crystal / SnowCrystals.COLUMNS * side)
+                    withTransform({
+                        translate(center.x, center.y)
+                        rotate(particle.sway * 180f / PI.toFloat(), Offset.Zero)
+                        scale(scale, scale, Offset.Zero)
+                    }) {
+                        drawImage(snow, srcOffset = tile, srcSize = IntSize(side, side),
+                            dstOffset = IntOffset(-side / 2, -side / 2), dstSize = IntSize(side, side),
+                            colorFilter = tint, alpha = particle.alpha, filterQuality = FilterQuality.Medium)
                     }
-                } else drawCircle(paint, radius, center)
+                } else drawCircle(paint, radius * .84f, center)
                 ParticleStyle.STARS -> {
                     drawCircle(paint.copy(alpha = particle.alpha * .09f), radius * .72f, center)
                     withTransform({

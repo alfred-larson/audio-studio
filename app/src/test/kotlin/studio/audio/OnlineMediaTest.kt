@@ -33,7 +33,12 @@ class OnlineMediaTest {
         check(media.headers == mapOf("User-Agent" to "Audio Studio"))
         check(selectedStream(sound, info("https://cdn.sndcdn.com/f.m3u8?v=test")).hls)
         check(!selectedStream(band, info("https://t4.bcbits.com/sample.mp3")).hls)
-        check(!selectedStream(video, info("https://example.test/a?b=.m3u8")).hls)
+        val direct = info("https://media.googlevideo.com/a?b=.m3u8").put("id", video.id)
+        check(!selectedStream(video, direct).hls)
+        val manifest = info("https://manifest.googlevideo.com/api/manifest", "m3u8_native").put("id", video.id)
+        check(selectedStream(video, manifest).hls)
+        check(runCatching { selectedStream(video, manifest.put("id", "other")) }.isFailure)
+        check(runCatching { selectedStream(video, info("https://localhost/a").put("id", video.id)) }.isFailure)
     }
 
     @Test fun mismatchedIdsAndInvalidDestinationsAreRejected() {

@@ -428,7 +428,8 @@ class AudioFiles(private val context: Context) {
             currentCoroutineContext().ensureActive()
 
             if (sections != null) {
-                val parts = wavePieces(sections, config.start, config.end, config.params, framesWritten)
+                val parts = wavePieces(sections.retained(config.cutAt, config.cutFrames),
+                    config.start, config.end, config.params, framesWritten)
                 require(parts.size > 1) { appText(R.string.ui_audio_files_add_a_marker_inside_the_selection_to) }
                 require(parts.all { it.fitsRiff }) { appText(R.string.ui_audio_files_add_more_markers_to_split_clips_larger) }
                 val bytes = rendered.inputStream().use { input ->

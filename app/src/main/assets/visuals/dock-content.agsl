@@ -1,0 +1,29 @@
+// Inputs are the cropped editor strip and three capsule bounds in strip
+// pixels. Compose clips the result to the moving outlines.
+uniform shader editor;
+uniform float4 pieces[3];    // left, top, right, bottom
+uniform float3 optics;       // reach, bend, dispersion in pixels
+
+half4 main(float2 p) {
+    float4 rect = float4(0.);
+    for (int i = 0; i < 3; ++i) {
+        float4 test = pieces[i];
+        if (p.x >= test.x && p.x < test.z) rect = test;
+    }
+    float radius = .5 * min(rect.z - rect.x, rect.w - rect.y);
+    float2 axis = float2(clamp(p.x, rect.x + radius, rect.z - radius), .5 * (rect.y + rect.w));
+    float len = distance(axis, p);
+    float d = radius - len;
+    if (d >= optics.x) return editor.eval(p);
+    float2 normal = (axis - p) / max(.01, len);
+    float v = 1. - smoothstep(0., optics.x, d);
+    float2 ray = p + normal * (v * v * optics.y);
+    half4 color = editor.eval(ray);
+    if (optics.z > .01) {
+        float2 offset = normal * (optics.z * v);
+        half4 red = editor.eval(ray - offset);
+        half4 blue = editor.eval(ray + offset);
+        color = half4(red.r, color.g, blue.b, max(color.a, max(red.a, blue.a)));
+    }
+    return color;
+}

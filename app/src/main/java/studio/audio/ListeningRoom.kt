@@ -26,9 +26,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,20 +35,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import kotlin.math.*
-
-// ModalBottomSheet has its own window. Match its system icons to the app theme.
-@Composable
-internal fun ListeningSheetBars() {
-    val view = LocalView.current
-    val window = (view.parent as? DialogWindowProvider)?.window ?: return
-    val dark = LocalAppearance.current.dark
-    LaunchedEffect(window, dark) {
-        WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
-        }
-    }
-}
 
 @Composable
 internal fun ListeningRoom(vm: StudioViewModel, onBack: () -> Unit, library: () -> Unit) {
@@ -71,12 +54,11 @@ private fun ListeningContent(vm: StudioViewModel, onBack: () -> Unit, library: (
         if (reversedName && info.inferredOrder) info.reversed() else info
     }
     val reverse = !vm.bypass && vm.params[Param.REVERSE] > .5
-    val from = vm.start
-    val to = vm.end
-    fun mapFrame(frame: Long) = if (reverse) from + to - 1 - frame.coerceIn(from, to - 1) else frame
+    val region = vm.selection
+    fun mapFrame(frame: Long) = region.source(frame, reverse)
     val clock = remember(audio.pcm) { mutableLongStateOf(mapFrame(vm.cursor)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(audio.pcm, lifecycle, vm.playing, vm.cursor, reverse, from, to) {
+    LaunchedEffect(audio.pcm, lifecycle, vm.playing, vm.cursor, reverse, region) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             do {
                 clock.longValue = mapFrame(vm.playerPosition())
@@ -94,17 +76,22 @@ private fun ListeningContent(vm: StudioViewModel, onBack: () -> Unit, library: (
     var preferred by rememberSaveable { mutableStateOf<ListeningPage?>(null) }
     val lyrics: @Composable () -> Unit = {
         val pick: (ListeningPage) -> Unit = { preferred = it }
-        if (!words) {
-            ListeningStage(vm, preferred, false, pick, library) {}
-        } else if (vm.streaming) {
-            ListeningStage(vm, preferred, false, pick, library) {
+        // Only the lyrics belong to one file. Keep the queue, tab strip and
+        // cover alive while a stream attaches or a new track starts.
+        val page = when {
+            !words -> LyricsPage(false) {}
+            vm.streaming -> LyricsPage(false) {
                 EmptyLyrics("", busy = true, streaming = true, choices = false,
                     search = {}, edit = {}, pickFile = {})
             }
-        } else key(audio.pcm) {
-            LyricsPane(vm, audio, song, store, { reversedName = true; store.reversed = true },
-                clock, blur, options, { options = false },
-                { blur = !blur }, { vm.seek(mapFrame(it)) }, preferred, pick, library)
+            else -> key(audio.pcm) {
+                LyricsPane(vm, audio, song, store, { reversedName = true; store.reversed = true },
+                    clock, blur, options, { options = false },
+                    { blur = !blur }, { vm.seek(region.playback(it, reverse)) }, pick)
+            }
+        }
+        if (page != null) ListeningStage(vm, preferred, page.available, pick, library) {
+            key(audio.pcm) { page.content() }
         }
     }
     val part: @Composable (String, Boolean, Dp) -> Unit = { id, compact, monitorHeight ->
@@ -113,7 +100,7 @@ private fun ListeningContent(vm: StudioViewModel, onBack: () -> Unit, library: (
                 OutputMonitor(vm.playing && !monitorSheet, monitor, { monitorSheet = true },
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(monitorHeight))
             }
-            "seek" -> SeekStrip(vm, clock, reverse, from, to)
+            "seek" -> SeekStrip(vm, clock, reverse, region)
             "transport" -> Box(Modifier.fillMaxWidth().height(if (compact) 70.dp else 84.dp)
                 .padding(horizontal = if (compact) 2.dp else 10.dp), contentAlignment = Alignment.Center) {
                 PlayerButtons(vm, LayoutZone.ROOM_BUTTONS, library = library, compact = compact)
@@ -121,10 +108,17 @@ private fun ListeningContent(vm: StudioViewModel, onBack: () -> Unit, library: (
         }
     }
     val header: @Composable (Boolean) -> Unit = { compact ->
-        ListeningHeader(vm, song, compact, onBack,
+        // Local tags can arrive a few frames after the PCM changes. Keep
+        // showing the known library title during that interval.
+        val entry = vm.pendingTrack ?: vm.currentTrack?.takeIf {
+            !reversedName && vm.sourceArtwork.title.isNullOrBlank() && it.tagTitle.isNotBlank()
+        }
+        val title = if (entry == null) song else song.copy(title = entry.title, artist = entry.artist)
+        ListeningHeader(vm, title, compact, onBack,
             if ("monitor" in order) ({ monitorSheet = true }) else null,
             if (words) ({ options = true }) else null)
-        StreamProgress(vm)
+        // A custom layout can hide all listening pages. Keep cancel available.
+        if ("pages" !in order) StreamProgress(vm)
     }
 
     // One uninterrupted reading surface. Dim just enough of a bright animated
@@ -180,7 +174,7 @@ private fun ListeningHeader(vm: StudioViewModel, song: SongInfo, compact: Boolea
     val audio = vm.source ?: return
     var details by rememberSaveable(audio.pcm.name) { mutableStateOf(false) }
     if (details) {
-        val track = vm.currentTrack ?: LibraryTrack("", audio.name)
+        val track = vm.pendingTrack ?: vm.currentTrack ?: LibraryTrack("", audio.name)
         TrackDetails(vm, track, { details = false }) { vm.playTrack(it) }
     }
     Row(Modifier.fillMaxWidth().height(if (compact) 62.dp else 76.dp).padding(horizontal = 4.dp),
@@ -204,20 +198,25 @@ private fun ListeningHeader(vm: StudioViewModel, song: SongInfo, compact: Boolea
 private fun shortTime(seconds: Long) = "${seconds / 60}:" + (seconds % 60).toString().padStart(2, '0')
 
 @Composable
-private fun SeekStrip(vm: StudioViewModel, clock: LongState, reverse: Boolean, from: Long, to: Long) {
+private fun SeekStrip(vm: StudioViewModel, clock: LongState, reverse: Boolean, region: TrimSelection) {
+    val from = region.start
+    val to = region.end
     val span = (to - from).coerceAtLeast(1)
     val colors = MaterialTheme.colorScheme
     val identity = vm.source?.pcm
     var drag by remember(identity) { mutableStateOf<Float?>(null) }
     val start by rememberUpdatedState(from)
     val length by rememberUpdatedState(span)
-    fun relative() = (if (reverse) to - 1 - clock.longValue else clock.longValue - from).coerceIn(0, span)
+    fun relative() = region.playback(clock.longValue, reverse) - from
     fun seek(fraction: Float) = vm.seek(start + (length * fraction.coerceIn(0f, 1f)).toLong())
-    val seconds by remember(clock, reverse, from, to) {
+    val seconds by remember(clock, reverse, region) {
         derivedStateOf { (drag?.let { (span * it).toLong() } ?: relative()) / SAMPLE_RATE }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-        Canvas(Modifier.fillMaxWidth().height(36.dp)
+        val style = LocalAppearance.current
+        // Keep the frame clock's draw invalidations inside the seek track.
+        // The labels and the lyrics on the other side can stay recorded.
+        val touch = Modifier.fillMaxWidth().height(36.dp).graphicsLayer()
             .semantics {
                 contentDescription = appText(R.string.ui_playback_position)
                 progressBarRangeInfo = ProgressBarRangeInfo(seconds.toFloat(), 0f..(span.toFloat() / SAMPLE_RATE))
@@ -233,8 +232,27 @@ private fun SeekStrip(vm: StudioViewModel, clock: LongState, reverse: Boolean, f
                     event.consume()
                     drag = (event.position.x / size.width).coerceIn(0f, 1f)
                 }
-            }) {
-            val x = size.width * (drag ?: relative().toFloat() / span)
+            }
+        fun position() = (drag ?: relative().toFloat() / span).coerceIn(0f, 1f)
+        if (style.expressive) {
+            val animate = style.animations && !LocalVisualMode.current.simple && vm.playing && drag == null
+            Box(touch, contentAlignment = Alignment.Center) {
+                // The parent exposes seconds to TalkBack. The decorative wave
+                // must not introduce a second 0..1 progress control.
+                LinearWavyProgressIndicator(progress = ::position,
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+                    trackColor = colors.onSurface.copy(.24f), gapSize = 8.dp, stopSize = 3.dp,
+                    wavelength = 24.dp, waveSpeed = if (animate) 28.dp else 0.dp,
+                    amplitude = if (animate) WavyProgressIndicatorDefaults.indicatorAmplitude else { _ -> 0f })
+                Canvas(Modifier.matchParentSize()) {
+                    val x = position() * size.width
+                    val r = if (drag == null) 10.dp.toPx() else 14.dp.toPx()
+                    drawLine(colors.primary, Offset(x, center.y - r), Offset(x, center.y + r),
+                        4.dp.toPx(), StrokeCap.Round)
+                }
+            }
+        } else Canvas(touch) {
+            val x = size.width * position()
             val h = if (drag == null) 4.dp.toPx() else 6.dp.toPx()
             val y = center.y
             drawLine(colors.onSurface.copy(.23f), Offset(0f, y), Offset(size.width, y), h, StrokeCap.Round)
@@ -249,12 +267,14 @@ private fun SeekStrip(vm: StudioViewModel, clock: LongState, reverse: Boolean, f
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+private class LyricsPage(val available: Boolean, val content: @Composable () -> Unit)
+
 @Composable
 private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
                        store: LyricsLibrary, confirmReverse: () -> Unit,
                        clock: LongState, blur: Boolean, options: Boolean, close: () -> Unit,
                        toggleBlur: () -> Unit, seek: (Long) -> Unit,
-                       preferred: ListeningPage?, show: (ListeningPage) -> Unit, library: () -> Unit) {
+                       show: (ListeningPage) -> Unit): LyricsPage? {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf(false) }
@@ -384,9 +404,7 @@ private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
 
     if (options || dialog) {
         fun dismiss() { dialog = false; editing = false; custom = false; close() }
-        ModalBottomSheet(onDismissRequest = { dismiss() },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            ListeningSheetBars()
+        StudioSheet(onDismissRequest = { dismiss() }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -394,9 +412,9 @@ private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
                     TextButton(onClick = { dismiss() }) { Text(appText(R.string.ui_done)) }
                 }
                 if (editing) {
-                    OutlinedTextField(value = draft, onValueChange = { draft = it.take(128000) },
+                    StudioTextField(value = draft, onValueChange = { draft = it.take(128000) },
                         modifier = Modifier.fillMaxWidth().height(220.dp), placeholder = { Text(appText(R.string.ui_paste_plain_text_lrc_srt_or_webvtt)) })
-                    Button(enabled = draft.isNotBlank() && !loading, onClick = {
+                    StudioButton(enabled = draft.isNotBlank() && !loading, onClick = {
                         runTask { applyText(draft) }
                     }) { Text(appText(R.string.ui_save)) }
                 } else {
@@ -413,7 +431,7 @@ private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
                         }
                         if (!LocalVisualMode.current.simple) ToggleRow(appText(R.string.ui_blur_distant_lines), blur) { toggleBlur() }
                     }
-                    OutlinedTextField(query, { query = it.take(200) },
+                    StudioTextField(query, { query = it.take(200) },
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text(song.query, maxLines = 1) },
                         singleLine = true, label = { Text(appText(R.string.ui_artist_and_track)) },
@@ -457,7 +475,7 @@ private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
                         }) { Text(appText(R.string.ui_sync_lyrics)) }
                     }
                 }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (loading) StudioProgress(Modifier.fillMaxWidth())
                 if (message.isNotBlank()) Text(message, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
                 if (!editing) choices.forEach { choice ->
                     HorizontalDivider()
@@ -493,13 +511,13 @@ private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
             Text(words.getOrNull(stamps.size)?.text ?: appText(R.string.ui_all_lines_synced), fontSize = 22.sp,
                 fontWeight = FontWeight.Bold, maxLines = 4, overflow = TextOverflow.Ellipsis)
             if (stamps.size < words.size) {
-                Button(onClick = {
+                StudioButton(onClick = {
                     val now = sourceMs.value
                     if (now > (stamps.lastOrNull() ?: -1L)) { message = ""; stamps.add(now) }
                     else message = appText(R.string.ui_seek_past_the_previous_timestamp)
                 }) { Text(appText(R.string.ui_line_starts_now)) }
             } else {
-                Button(enabled = !loading, onClick = {
+                StudioButton(enabled = !loading, onClick = {
                     val saved = words.mapIndexed { i, line -> timedRow(stamps[i], line.text) }.joinToString("\n")
                     runTask { applyText(saved) }
                 }) { Text(appText(R.string.ui_save_timestamps)) }
@@ -510,10 +528,10 @@ private fun LyricsPane(vm: StudioViewModel, audio: AudioSource, song: SongInfo,
             }
             if (message.isNotBlank()) Text(message, fontSize = 12.sp)
         }
-        return
+        return null
     }
 
-    ListeningStage(vm, preferred, raw.isNotBlank(), show, library) {
+    return LyricsPage(raw.isNotBlank()) {
         if (raw.isBlank()) EmptyLyrics(
             message, loading, streaming = false, choices = choices.isNotEmpty(),
             search = {
@@ -604,7 +622,7 @@ private fun LyricsScroll(
                 }
             }
         }
-        if (manual && parsed.synced) FilledTonalButton(onClick = { manual = false },
+        if (manual && parsed.synced) StudioButton(style = ButtonStyle.TONAL, onClick = { manual = false },
             modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp)) { Text(appText(R.string.ui_jump_to_current_line)) }
     }
 }

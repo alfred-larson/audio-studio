@@ -41,9 +41,7 @@ private fun SleepSheet(timer: SleepTimer, close: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     var duration by rememberSaveable { mutableIntStateOf(30) }
     var fade by rememberSaveable { mutableStateOf((rule as? SleepRule.Deadline)?.fade ?: true) }
-    ModalBottomSheet(onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ListeningSheetBars()
+    StudioSheet(onDismissRequest = close) {
         Column(
             Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
@@ -55,13 +53,13 @@ private fun SleepSheet(timer: SleepTimer, close: () -> Unit) {
             }
             if (rule != null) Row(
                 Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                    .background(scheme.primaryContainer).padding(horizontal = 14.dp, vertical = 6.dp),
+                    .studioFill(scheme.primaryContainer).padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val label = when (rule) {
                     SleepRule.TrackEnd -> appText(R.string.ui_until_track_ends)
-                    is SleepRule.Deadline -> {
-                        val left by produceState(rule.remaining(SystemClock.elapsedRealtime()), rule) {
+                    is SleepRule.Deadline -> key(rule) {
+                        val left by produceState(remember { rule.remaining(SystemClock.elapsedRealtime()) }) {
                             while (value > 0) {
                                 delay(minOf(1000L, value))
                                 value = rule.remaining(SystemClock.elapsedRealtime())
@@ -73,7 +71,7 @@ private fun SleepSheet(timer: SleepTimer, close: () -> Unit) {
                 Text(label, Modifier.weight(1f), color = scheme.onPrimaryContainer, fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = { timer.cancel(); close() }) { Text(appText(R.string.ui_turn_off)) }
             }
-            OutlinedButton(onClick = { timer.endOfTrack(); close() },
+            StudioButton(style = ButtonStyle.OUTLINE, onClick = { timer.endOfTrack(); close() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 StudioIcon(Glyph.MusicNote, null, Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
@@ -85,7 +83,7 @@ private fun SleepSheet(timer: SleepTimer, close: () -> Unit) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 for (minutes in listOf(5, 15, 30, 45, 60, 90, 120)) {
-                    FilterChip(selected = duration == minutes, onClick = { duration = minutes },
+                    StudioChip(selected = duration == minutes, onClick = { duration = minutes },
                         label = { Text(minutes.toString(), fontFamily = LocalNumericFont.current) })
                 }
             }
@@ -100,7 +98,7 @@ private fun SleepSheet(timer: SleepTimer, close: () -> Unit) {
                     StudioIcon(Glyph.Add, appText(R.string.ui_add_a_minute))
                 }
             }
-            Slider(duration.toFloat(), { duration = it.roundToInt().coerceIn(1, 120) }, valueRange = 1f..120f)
+            StudioSlider(duration.toFloat(), { duration = it.roundToInt().coerceIn(1, 120) }, valueRange = 1f..120f)
             ToggleRow(appText(R.string.ui_fade_out_over_8_seconds), fade) { fade = it }
             StudioButton(onClick = { timer.after(duration, fade); close() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {

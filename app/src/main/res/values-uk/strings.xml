@@ -584,7 +584,7 @@
     <string name="ui_maximum_over_400_ms">"Максимум за 400 мс"</string>
     <string name="ui_mb">" МБ"</string>
     <string name="ui_measured_before_encoding_at_48_khz_with">"Виміряно перед кодуванням на 48 кГц із чотириразовою передискретизацією для пошуку справжніх піків. Стиснення може вплинути на піки."</string>
-    <string name="ui_measuring_selection">"Аналіз фрагмента · %1$s%%"</string>
+    <string name="ui_measuring_selection">"Вимірюю гучність"</string>
     <string name="ui_min">"%1$s хв"</string>
     <string name="ui_mine">"Мої"</string>
     <string name="ui_missing_from_source">"Відсутні в джерелі · "</string>
@@ -1102,6 +1102,16 @@
     <string name="ui_translation_client_too_many_requests_try_again_later">"Забагато запитів. Спробуйте пізніше."</string>
     <string name="ui_translation_controls_translation">"Переклад"</string>
     <string name="ui_trim_audio">"Обрізка аудіо"</string>
+    <string name="ui_remove_inside">"Вирізати всередині"</string>
+    <string name="ui_remove_inside_help">"Розсуньте ручки, щоб вирізати фрагмент."</string>
+    <string name="ui_remove_inside_times">"Вирізано %1$s · Залишилося %2$s"</string>
+    <string name="ui_match_splice">"Підібрати стик"</string>
+    <string name="ui_cut_removed">"Вирізано"</string>
+    <string name="ui_cut_kept">"Залишилося"</string>
+    <string name="ui_loop_kept">"Повторювати результат"</string>
+    <string name="ui_gap_duration">"Виріз · "</string>
+    <string name="ui_gap_silence">"Паузи біля вирізу"</string>
+    <string name="ui_splice_help">"«Тихі краї» розширять виріз до 5 мс з кожного боку. «Підібрати стик» знайде близькі точки в обох каналах у межах 3 мс."</string>
     <string name="ui_trim_end">"Кінець обрізки"</string>
     <string name="ui_trim_points_already_match">"Межі обрізки вже збігаються."</string>
     <string name="ui_trim_silence">"Обрізати тишу"</string>

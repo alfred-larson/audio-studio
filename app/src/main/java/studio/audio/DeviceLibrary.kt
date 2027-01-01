@@ -67,7 +67,7 @@ private fun DeviceMenu(browser: DeviceBrowser) {
     var menu by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { menu = true }) { StudioIcon(Glyph.Tune, appText(R.string.ui_sort_and_refresh)) }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        StudioMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (browser.tab != DeviceTab.ALBUMS || browser.selection == null) {
                 for (choice in DeviceSort.entries) {
                     DropdownMenuItem(
@@ -80,13 +80,13 @@ private fun DeviceMenu(browser: DeviceBrowser) {
             }
             DropdownMenuItem(
                 text = { Text(appText(R.string.ui_include_device_music_in_search)) },
-                trailingIcon = { Checkbox(checked = browser.inSearch, onCheckedChange = null) },
+                trailingIcon = { StudioChoiceMark(browser.inSearch) },
                 onClick = { browser.toggleSearch(); menu = false }
             )
             if (browser.index?.hasOther == true) {
                 DropdownMenuItem(
                     text = { Text(appText(R.string.ui_include_other_audio)) },
-                    trailingIcon = { Checkbox(checked = browser.includeOther, onCheckedChange = null) },
+                    trailingIcon = { StudioChoiceMark(browser.includeOther) },
                     onClick = { browser.showOther(!browser.includeOther); menu = false }
                 )
             }
@@ -129,7 +129,7 @@ internal fun ColumnScope.DeviceLibrary(vm: StudioViewModel, play: (PlayRequest) 
     }
 
     val index = browser.index
-    if (browser.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (browser.busy) StudioProgress(Modifier.fillMaxWidth())
     if (index == null) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
             if (browser.error) {
@@ -162,7 +162,7 @@ internal fun ColumnScope.DeviceLibrary(vm: StudioViewModel, play: (PlayRequest) 
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (choice in DeviceTab.entries) {
-                    FilterChip(
+                    StudioChip(
                         selected = tab == choice,
                         onClick = { keyboard?.hide(); browser.select(choice); list.requestScrollToItem(0) },
                         label = { Text(choice.label, maxLines = 1) }
@@ -171,7 +171,7 @@ internal fun ColumnScope.DeviceLibrary(vm: StudioViewModel, play: (PlayRequest) 
             }
         }
         if (page == null) {
-            item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 14.dp)) }
+            item("loading") { StudioProgress(Modifier.fillMaxWidth().padding(vertical = 14.dp)) }
         } else if (page.tracks.isEmpty() && page.groups.isEmpty()) {
             item("empty") {
                 Text(if (query.isNotBlank()) appText(R.string.ui_device_library_no_matches) else appText(R.string.ui_android_couldnt_find_any_music),

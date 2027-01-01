@@ -36,8 +36,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -171,7 +171,7 @@ class MainActivity : ComponentActivity() {
 fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
     CaptionDestination(vm)
     vm.openError?.let { message ->
-        AlertDialog(
+        StudioDialog(
             onDismissRequest = vm::dismissOpenError,
             title = { Text(appText(R.string.ui_couldnt_open_audio)) },
             text = { Text(message) },
@@ -396,6 +396,11 @@ private fun StudioWorkspace(
 ) {
     val messages = remember { SnackbarHostState() }
     EditorFeedback(vm.savedEffects, messages)
+    val sections = remember(vm.layout, customization, home) {
+        if (customization || home) null else dockSections(vm.layout.visible(LayoutZone.DOCK))
+    }
+    val mainVisible = remember(sections, vm.layout) { mutableStateOf(false) }
+    val overlay = remember(sections) { DockOverlay() }
     Scaffold(
         snackbarHost = { SnackbarHost(messages) },
         containerColor = Color.Transparent,
@@ -405,7 +410,7 @@ private fun StudioWorkspace(
                 modifier = Modifier
                     .fillMaxWidth()
                     .studioGlass(bar = true)
-                    .background(studioBarColor)
+                    .background(studioPanelColor)
             ) {
                 StudioHeader(
                     vm = vm,
@@ -419,7 +424,10 @@ private fun StudioWorkspace(
         },
         bottomBar = {
             if (vm.source != null && vm.layout[LayoutZone.DOCK].any(LayoutSlot::shown)) {
-                StudioBottomBar(vm, open, { showLibrary(false) }, listen)
+                if (sections == null) StudioBottomBar(vm, open, { showLibrary(false) }, listen)
+                else EditorDock(sections, overlay, mainVisible) { actions ->
+                    PlayerButtons(vm, LayoutZone.DOCK, open, { showLibrary(false) }, listen, actions = actions)
+                }
             }
         }
     ) { padding ->
@@ -432,7 +440,13 @@ private fun StudioWorkspace(
             when {
                 customization -> AppearancePanel(vm, padding)
                 home -> StudioHome(vm, padding, open, navigate, listen, showLibrary)
-                else -> StudioEditor(vm, open, padding, save, listen, showLibrary)
+                else -> {
+                    val bottom = with(LocalDensity.current) { padding.calculateBottomPadding().toPx() }
+                    val watch = if (sections == null) null else WatchPlay(mainVisible, bottom)
+                    CompositionLocalProvider(LocalEditorPlay provides watch) {
+                        StudioEditor(vm, open, padding, save, listen, showLibrary, overlay)
+                    }
+                }
             }
         }
     }
@@ -447,16 +461,15 @@ private fun StudioEditor(
     padding: PaddingValues,
     save: (Boolean) -> Unit,
     listen: () -> Unit,
-    showLibrary: (Boolean) -> Unit
+    showLibrary: (Boolean) -> Unit,
+    overlay: DockOverlay
 ) {
         val listState = rememberLazyListState()
         val editorScope = rememberCoroutineScope()
-        val haptics = rememberPixelHaptics()
         val order = remember(vm.layout, vm.source != null) { vm.layout.editor(vm.source != null) }
-        var eqExpanded by rememberSaveable { mutableStateOf(false) }
         val advancedSpeed = rememberSaveable { mutableStateOf(false) }
         fun goTo(id: String) {
-            val index = order.editorIndex(id, eqExpanded)
+            val index = order.indexOf(id)
             if (index >= 0) editorScope.launch { listState.animateScrollToItem(index) }
         }
         fun speedOptions() {
@@ -465,24 +478,25 @@ private fun StudioEditor(
         }
         // An imported project can have automation enabled even if its card is hidden.
         if (advancedSpeed.value && "advanced-speed" !in order) {
-            AlertDialog(onDismissRequest = { advancedSpeed.value = false },
+            StudioDialog(onDismissRequest = { advancedSpeed.value = false },
                 text = { Column(Modifier.verticalScroll(rememberScrollState())) { SpeedAutomation(vm) } },
                 confirmButton = { TextButton(onClick = { advancedSpeed.value = false }) { Text(appText(R.string.ui_done)) } })
         }
         LaunchedEffect(listState) {
-            if (vm.loading) listState.scrollToItem(order.editorIndex("player", eqExpanded).coerceAtLeast(0))
-            snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-                vm.spectrumSettings.scrolling = scrolling
-            }
+            if (vm.loading) listState.scrollToItem(order.indexOf("player").coerceAtLeast(0))
         }
+        val inset = if (LocalEditorPlay.current != null) padding.calculateBottomPadding() else 0.dp
+        // The dock floats above the list. Only actual buttons cover it. Inset
+        // the final item so even the last control scrolls clear of the dock.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() - inset)
+                .dockUnderlay(overlay, inset)
                 .clipToBounds(),
             contentAlignment = Alignment.TopCenter
         ) {
-            LazyColumn(
+            PanelColumn(
                 state = listState,
                 modifier = Modifier
                     .widthIn(max = 720.dp)
@@ -491,7 +505,7 @@ private fun StudioEditor(
                     start = 14.dp,
                     end = 14.dp,
                     top = 12.dp,
-                    bottom = 16.dp
+                    bottom = 16.dp + inset
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -534,64 +548,7 @@ private fun StudioEditor(
                         }
                     }
                     "orbit" -> item(key = id) { OrbitPanel(vm) }
-                    "eq-header" -> {
-                        item(key = id, contentType = "section-header") {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth().studioGlass()
-                                    .clickable {
-                                        haptics.click()
-                                        eqExpanded = !eqExpanded
-                                    },
-                                color = studioPanelColor,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                shape = MaterialTheme.shapes.large,
-                                border = studioPanelBorder
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    EffectHeading(appText(R.string.ui_equalizer), Glyph.Equalizer)
-
-                                    StudioIcon(
-                                        imageVector = if (eqExpanded) Glyph.Remove else Glyph.Add,
-                                        contentDescription = null
-                                    )
-                                }
-                            }
-                        }
-
-                        if (eqExpanded) {
-                            item(key = "eq-options", contentType = "eq-options") {
-                                StudioCard {
-                                    ParamToggle(vm, Param.EQ, appText(R.string.ui_enable_equalizer))
-                                    ChoiceRow(choices = eqPresets.keys.toList(), onSelect = vm::eqPreset)
-                                    EqGraph(vm, vm.spectrumSettings)
-                                    ExpandableSection(appText(R.string.ui_analyzer_settings), Glyph.ShowChart) {
-                                        SpectrumControls(vm.spectrumSettings)
-                                    }
-                                }
-                            }
-
-                            items(count = EQ_BAND_COUNT, key = { "eq-band-$it" }, contentType = { "eq-band" }) { index ->
-                                StudioCard {
-                                    EqualizerBand(vm, index)
-                                }
-                            }
-
-                            item(key = "eq-reset", contentType = "eq-button") {
-                                StudioCard {
-                                    StudioButton(
-                                        onClick = { vm.eqPreset("Flat") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(appText(R.string.ui_reset_equalizer))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    "eq-header" -> item(key = id) { EqualizerPanel(vm) }
                     "echo" -> item(key = id) {
                         ExpandableSection(appText(R.string.ui_delay_and_echo), Glyph.AccessTime) {
                             ParamToggle(vm, Param.ECHO, appText(R.string.ui_enable_echo))
@@ -629,7 +586,7 @@ private fun StudioEditor(
 
 @Composable
 private fun StudioBottomBar(vm: StudioViewModel, open: () -> Unit, library: () -> Unit, listen: () -> Unit) {
-    Surface(modifier = Modifier.studioGlass(bar = true), color = studioBarColor,
+    Surface(modifier = Modifier.studioGlass(bar = true), color = studioPanelColor,
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -686,14 +643,13 @@ private fun StudioHeader(
                         StudioMark(Modifier.size(33.dp))
                         Spacer(Modifier.width(10.dp))
                     }
-                    Text(
-                        text = if (customization) appText(R.string.ui_appearance) else if (compact) "Studio" else "Audio Studio",
-                        fontSize = if (branded) 17.sp else if (compact) 18.sp else 20.sp,
-                        fontFamily = if (branded) StudioFont.UNBOUNDED.family else null,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.7).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    val header = LocalTextStyle.current
+                    FittedLabel(
+                        text = if (customization) appText(R.string.ui_appearance) else "Audio Studio",
+                        maximum = if (branded) 17.sp else if (compact) 18.sp else 20.sp,
+                        minimum = 12.sp,
+                        style = header.copy(fontFamily = if (branded) StudioFont.UNBOUNDED.family else header.fontFamily,
+                            fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (canNavigate && home) {
@@ -744,17 +700,19 @@ private fun StudioHeader(
 internal fun StreamProgress(vm: StudioViewModel) {
     val progress = vm.loadProgress ?: return
     val playing = vm.playing
-    val waiting by produceState(false, playing) {
-        while (playing) {
-            value = vm.player.buffering
-            delay(180)
+    val waiting = if (playing) {
+        val buffering by produceState(vm.player.buffering) {
+            while (true) {
+                delay(180)
+                value = vm.player.buffering
+            }
         }
-        value = false
-    }
+        buffering
+    } else false
     val fraction = progress.fraction
     val label = when {
         vm.loading -> vm.pendingTrack?.title?.let { progress.stage + " · " + it } ?: progress.stage
-        !vm.bypass && vm.params[Param.REVERSE] > .5 && vm.end == vm.source?.frames ->
+        vm.reversed && vm.currentConfig(forPlayback = true).growing ->
             appText(R.string.ui_reverse_when_loaded)
         waiting -> appText(R.string.ui_buffering)
         else -> appText(R.string.ui_available) + formatTime(vm.source?.frames ?: 0L).substringBeforeLast('.')
@@ -763,9 +721,9 @@ internal fun StreamProgress(vm: StudioViewModel) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SongTitle(label, modifier = Modifier.weight(1.7f, fill = false), fontSize = 12.sp)
         if (fraction == null || fraction >= 1f) {
-            LinearProgressIndicator(modifier = Modifier.weight(1f))
+            StudioProgress(modifier = Modifier.weight(1f))
         } else {
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.weight(1f))
+            StudioProgress(progress = { fraction }, modifier = Modifier.weight(1f))
             Text("${(fraction * 100).toInt()}%", fontFamily = LocalNumericFont.current, fontSize = 12.sp)
         }
         IconButton(onClick = vm::cancel) { StudioIcon(Glyph.Close, appText(R.string.ui_cancel_download), Modifier.size(20.dp)) }
@@ -868,9 +826,11 @@ private fun PlayerTitle(
 fun PlaybackClock(vm: StudioViewModel) {
     val identity = vm.source?.pcm
     var position by remember(identity) { mutableLongStateOf(vm.cursor) }
+    var visible by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    LaunchedEffect(identity, vm.playing, vm.cursor, lifecycle) {
+    LaunchedEffect(identity, vm.playing, vm.cursor, lifecycle, visible) {
+        if (!visible) return@LaunchedEffect
         if (!vm.playing) {
             position = vm.cursor
             return@LaunchedEffect
@@ -889,8 +849,12 @@ fun PlaybackClock(vm: StudioViewModel) {
         fontFamily = LocalNumericFont.current, fontSize = if (tight) 11.sp else 13.sp,
         fontFeatureSettings = "tnum"
     )
+    val clock = Modifier.heightIn(min = 34.dp).onVisibilityChanged(minFractionVisible = 0f) {
+        if (it) position = if (vm.playing) vm.playerPosition() else vm.cursor
+        visible = it
+    }
     PlaybackTimes(vm, formatTime(position), formatTime(vm.end), numeric,
-        MaterialTheme.colorScheme.onSurfaceVariant, Modifier.heightIn(min = 34.dp)) { position - vm.start }
+        MaterialTheme.colorScheme.onSurfaceVariant, clock) { position - vm.start }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -906,8 +870,13 @@ fun CropPanel(vm: StudioViewModel) {
             )
         } else {
             val total = audio.frames
+            val region = vm.selection
+            val left = region.a
+            val right = region.b
+            val minimum = if (region.inside) 0L else minOf(total, MIN_CUT_FRAMES)
+            ToggleRow(appText(R.string.ui_remove_inside), region.inside, onChange = vm::removeInside)
             Text(
-                text = "${formatTime(vm.start)} — ${formatTime(vm.end)}",
+                text = "${formatTime(left)} — ${formatTime(right)}",
                 fontFamily = LocalNumericFont.current
             )
             CropTrack(vm, audio)
@@ -918,16 +887,13 @@ fun CropPanel(vm: StudioViewModel) {
             ) {
                 StudioButton(
                     onClick = {
-                        vm.crop(
-                            minOf(vm.playerPosition(), (vm.end - 240).coerceAtLeast(0)),
-                            vm.end
-                        )
+                        vm.crop(minOf(region.display(vm.playerPosition()), right - minimum), right)
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text(appText(R.string.ui_start)) }
 
                 StudioButton(
-                    onClick = { vm.crop(vm.start, vm.playerPosition()) },
+                    onClick = { vm.crop(left, maxOf(left + minimum, region.display(vm.playerPosition()))) },
                     modifier = Modifier.weight(1f)
                 ) { Text(appText(R.string.ui_end)) }
 
@@ -941,13 +907,15 @@ fun CropPanel(vm: StudioViewModel) {
                     id = -1,
                     title = appText(R.string.ui_start),
                     min = 0.0,
-                    max = ((vm.end - 240).coerceAtLeast(1)) / SAMPLE_RATE.toDouble(),
+                    // Both thumbs share the waveform's scale. Moving the end
+                    // must not change the visual position of the start.
+                    max = total / SAMPLE_RATE.toDouble(),
                     step = 0.001,
                     unit = appText(R.string.ui_s)
                 ),
-                value = vm.start / SAMPLE_RATE.toDouble(),
+                value = left / SAMPLE_RATE.toDouble(),
                 finished = vm::finishEdit,
-                onChange = { vm.trim((it * SAMPLE_RATE).roundToLong(), vm.end) }
+                onChange = { vm.trim((it * SAMPLE_RATE).roundToLong(), vm.selection.b) }
             )
 
             AudioSlider(
@@ -959,9 +927,9 @@ fun CropPanel(vm: StudioViewModel) {
                     step = 0.001,
                     unit = appText(R.string.ui_s)
                 ),
-                value = vm.end / SAMPLE_RATE.toDouble(),
+                value = right / SAMPLE_RATE.toDouble(),
                 finished = vm::finishEdit,
-                onChange = { vm.trim(vm.start, (it * SAMPLE_RATE).roundToLong()) }
+                onChange = { vm.trim(vm.selection.a, (it * SAMPLE_RATE).roundToLong()) }
             )
 
             PrecisionButton(vm, audio)
@@ -1092,8 +1060,10 @@ fun EqualizerPanel(vm: StudioViewModel) {
 
         Spacer(Modifier.height(16.dp))
 
-        for (i in 0 until 10) {
-            key(i) { EqualizerBand(vm, i) }
+        WithSharedRailMotion {
+            for (i in 0 until EQ_BAND_COUNT) {
+                key(i) { EqualizerBand(vm, i) }
+            }
         }
 
         StudioButton(
@@ -1109,7 +1079,9 @@ fun EqualizerPanel(vm: StudioViewModel) {
 fun EqualizerBand(vm: StudioViewModel, index: Int) {
     var expanded by rememberSaveable { mutableStateOf(false) }
 
-    val frequency = vm.params[Param.frequency(index)]
+    val id = Param.gain(index)
+    val frequency by remember(vm, index) { derivedStateOf { vm.params[Param.frequency(index)] } }
+    val gain by remember(vm, id) { derivedStateOf { vm.params[id] } }
 
     val label = if (frequency >= 1000) {
         appText(R.string.ui_khz, formatted(frequency / 1000.0, 0.01))
@@ -1136,10 +1108,9 @@ fun EqualizerBand(vm: StudioViewModel, index: Int) {
                 Text(text = label, fontSize = 12.sp)
             }
 
-            val id = Param.gain(index)
-
-            Slider(
-                value = vm.params[id].toFloat().coerceIn(-18f, 18f),
+            StudioSlider(
+                parameter = id,
+                value = gain.toFloat().coerceIn(-18f, 18f),
                 onValueChange = { raw ->
                     val next = kotlin.math.round(raw * 100.0) / 100.0
                     bandHaptics.move(vm.params[id], next)
@@ -1155,14 +1126,14 @@ fun EqualizerBand(vm: StudioViewModel, index: Int) {
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
                 Text(
-                    text = formatted(vm.params[id], 0.01),
+                    text = formatted(gain, 0.01),
                     fontFamily = LocalNumericFont.current,
                     fontSize = 12.sp
                 )
             }
         }
 
-        if (expanded) {
+        SectionReveal(expanded) {
             ParamSlider(vm, Control(Param.frequency(index), appText(R.string.ui_frequency), 20.0, 22000.0, 1.0, appText(R.string.ui_main_activity_hz)))
             ParamSlider(vm, Control(Param.gain(index), appText(R.string.ui_gain), -18.0, 18.0, 0.01, appText(R.string.ui_main_activity_db)))
             ParamSlider(vm, Control(Param.q(index), appText(R.string.ui_q_factor), 0.1, 12.0, 0.01, "Q"))
@@ -1323,9 +1294,10 @@ fun ExportPanel(vm: StudioViewModel, save: (Boolean) -> Unit) {
         Spacer(Modifier.height(16.dp))
 
         if (vm.exporting) {
-            LinearProgressIndicator(
+            StudioProgress(
                 progress = { vm.progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(6.dp)
+                modifier = if (LocalAppearance.current.expressive) Modifier.fillMaxWidth()
+                    else Modifier.fillMaxWidth().height(6.dp)
             )
             Spacer(Modifier.height(16.dp))
         }
