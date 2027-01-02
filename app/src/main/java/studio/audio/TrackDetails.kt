@@ -156,6 +156,21 @@ internal fun TrackDetails(
                         HorizontalDivider(color = colors.outlineVariant)
                     }
                     if (section == TrackSection.INFO) {
+                        val file = when {
+                            current && audio != null && !vm.streaming && !vm.loading ->
+                                RecognitionFile.Editor(audio, track.title)
+                            track.uri.startsWith("content://") ->
+                                RecognitionFile.Document(android.net.Uri.parse(track.uri), track.title)
+                            else -> null
+                        }
+                        if (file != null) {
+                            item("identify") {
+                                ActionItem(recognitionTitle(), Glyph.GraphicEq) {
+                                    dismiss()
+                                    vm.recognition.open(file)
+                                }
+                            }
+                        }
                         item("info") { TrackFacts(vm, track, current) { section = it } }
                     } else if (group == null) {
                         item("loading") { StudioProgress(Modifier.fillMaxWidth()) }

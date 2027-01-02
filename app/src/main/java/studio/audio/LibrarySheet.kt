@@ -28,6 +28,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -68,6 +69,7 @@ internal fun compactLibrary(): Boolean {
 internal fun LibrarySheet(
     vm: StudioViewModel,
     startOnline: Boolean,
+    recognitionSearch: Int,
     youtubeList: LazyListState,
     libraryList: LazyListState,
     saveOnline: (String) -> Unit,
@@ -76,7 +78,7 @@ internal fun LibrarySheet(
     showTrack: (player: Boolean) -> Unit,
     dismiss: () -> Unit
 ) {
-    var selection by rememberSaveable {
+    var selection by rememberSaveable(recognitionSearch) {
         mutableStateOf(when {
             startOnline || vm.onlineDownload != null || vm.youtubeSearching -> MusicTab.FIND
             else -> MusicTab.MINE
@@ -328,7 +330,20 @@ private fun RowScope.AddSource(
     }
     if (style.liquidGlass || style.expressive) {
         StudioButton(action, Modifier.weight(1f), enabled, PaddingValues(0.dp), ButtonStyle.TONAL, join) {
-            Content(Modifier.fillMaxWidth())
+            if (style.iris) {
+                // Give all three labels the same priority as the tabs above them.
+                val room = LocalWindowInfo.current.containerDpSize.width.value / LocalDensity.current.fontScale
+                Row(Modifier.padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (room >= 290) {
+                        StudioIcon(icon, null, Modifier.size(18.dp), LocalContentColor.current)
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    FittedLabel(title, maximum = 13.sp, minimum = 10.sp,
+                        style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold))
+                }
+            } else {
+                Content(Modifier.fillMaxWidth())
+            }
         }
     } else {
         Content(Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(colors.primaryContainer)

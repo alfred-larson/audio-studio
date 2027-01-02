@@ -1,10 +1,25 @@
 package studio.audio
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import org.junit.Test
 import kotlin.random.Random
 
 class GlassLayoutTest {
+    @Test fun shortLandscapePlayerKeepsTransportClearOfDock() {
+        val parts = StudioLayout.default.player()
+        val wide = DpSize(936.dp, 416.dp)
+        check(useWidePlayer(wide, parts))
+        check(!useWidePlayer(DpSize(416.dp, 936.dp), parts))
+        check(!useWidePlayer(DpSize(936.dp, 680.dp), parts))
+        check(!useWidePlayer(DpSize(580.dp, 360.dp), parts))
+        check(!useWidePlayer(wide, parts - "wave"))
+        check(!useWidePlayer(wide, parts.take(3)))
+        check(!useWidePlayer(wide, listOf("track", "transport", "wave", "clock", "meter")))
+        check(useWidePlayer(wide, parts - "meter"))
+    }
+
     @Test fun speedRailAcceleratesContinuously() {
         val samples = List(101) { speedFlow(it * .01f) }
         check(samples.zipWithNext().all { (a, b) -> b > a && b - a < .06f })

@@ -4,7 +4,7 @@
 
 Плеер и аудиоредактор для Android 8.0+.
 
-**[Стабильный APK](https://github.com/alfred-larson/audio-studio/releases/latest)** · [Бета 6.31.2](https://github.com/alfred-larson/audio-studio/releases/tag/v6.31.2) · [Сборка](#сборка) · [English](README.md)
+**[Стабильный APK](https://github.com/alfred-larson/audio-studio/releases/latest)** · [Сборка](#сборка) · [English](README.md)
 
 ## Эффекты
 

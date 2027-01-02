@@ -70,6 +70,7 @@ class StudioViewModel(private val application: Application) {
     internal val coverImages get() = files.covers
     private val sessionStore = SessionStore(application)
     private val library = MusicLibrary(application)
+    internal val recognition = RecognitionController(application, viewModelScope, files, library)
     private val links = LinkVault(application)
     internal val catalog = CatalogBrowser(viewModelScope, links, preferences) { term, offset ->
         youtube.searchSoundCloud(term, offset)
@@ -199,7 +200,14 @@ class StudioViewModel(private val application: Application) {
     var source by mutableStateOf<AudioSource?>(null)
         private set
 
-    var params by mutableStateOf(defaultParams())
+    private var baseParams by mutableStateOf(defaultParams())
+    internal var stemMix by mutableStateOf<StemMix?>(null)
+        private set
+    val params: DoubleArray get() = stemMix?.focus?.values ?: baseParams
+    internal val separation = StemController(application, viewModelScope, files)
+    private var stemWaves by mutableStateOf<Map<String, List<FloatArray>>>(emptyMap())
+    internal fun stemWave(stem: Stem) = stemWaves[stemMix?.key]?.getOrNull(stem.ordinal)
+    internal var exportStem by mutableStateOf<Stem?>(null)
         private set
 
     internal var selection by mutableStateOf(TrimSelection(0L))
@@ -261,8 +269,8 @@ class StudioViewModel(private val application: Application) {
     internal val project get() = projects.lookup(activeProject)
 
     private fun editPoint() = with(selection) {
-        EditPoint(params, a, b.takeUnless { it == frames && (!inside || a != b) },
-            bypass, keepTail, inside)
+        EditPoint(baseParams, a, b.takeUnless { it == frames && (!inside || a != b) },
+            bypass, keepTail, inside, stemMix)
     }
 
     private fun recordEdit(group: Int? = null) {
@@ -279,7 +287,9 @@ class StudioViewModel(private val application: Application) {
     private fun restoreEdit(point: EditPoint?) {
         edits = history.state()
         point ?: return
-        params = point.values.copyOf()
+        baseParams = point.values.copyOf()
+        stemMix = point.stems
+        exportStem = null
         if (!busy && !streaming) status = appText(R.string.ui_audio_ready_to_edit)
         keepTail = point.keepTail
         bypass = point.bypass
@@ -317,7 +327,7 @@ class StudioViewModel(private val application: Application) {
 
     internal var cues by mutableStateOf(CueList.EMPTY)
         private set
-    internal val reversed get() = !bypass && params[Param.REVERSE] > .5
+    internal val reversed get() = stemMix == null && !bypass && params[Param.REVERSE] > .5
 
     internal fun replaceCues(value: CueList) {
         if (cues === value) return
@@ -494,9 +504,18 @@ class StudioViewModel(private val application: Application) {
         return (if (playing) player.position else cursor).coerceIn(start, end)
     }
 
-    fun currentConfig(forPlayback: Boolean = false): EngineConfig {
+    // Keep a stable snapshot across playback ticks and transition checks.
+    // Only editing the mix rebuilds the four flat arrays sent to native code.
+    private val renderedStems by derivedStateOf {
+        stemMix?.let { mix -> mix.clock() to mix.render(separation.directory(mix.key)) }
+    }
+
+    fun currentConfig(forPlayback: Boolean = false, forExport: Boolean = false): EngineConfig {
+        val active = if (bypass) null else renderedStems
+        val only = exportStem?.takeIf { forExport && active != null }
         return EngineConfig(
-            params = if (bypass) neutral else params,
+            params = if (bypass) neutral else active?.first ?: baseParams,
+            stems = if (only == null) active?.second else stemMix?.let { it.render(separation.directory(it.key), only) },
             // Preview and export share the same selection. Repeat only changes what happens at its end.
             start = start,
             end = end,
@@ -546,6 +565,7 @@ class StudioViewModel(private val application: Application) {
     internal var pendingTrack by mutableStateOf<LibraryTrack?>(null)
         private set
     internal val waitingToPlay get() = loading && onReady?.autoStart == true
+    internal val pausedWhileLoading get() = loading && onReady?.paused == true
     internal val shouldPlay get() = playing || waitingToPlay
     internal val nextAvailable by derivedStateOf {
         lineup.adjacent(pendingTrack?.uri ?: currentTrackUri, true, repeatMode == RepeatMode.PLAYLIST) != null
@@ -606,6 +626,9 @@ class StudioViewModel(private val application: Application) {
         playingEntry = entry
         beats = BeatEditor(viewModelScope, ::scheduleSessionSave)
         history = EditTimeline()
+        stemMix = null
+        stemWaves = emptyMap()
+        exportStem = null
         cues = CueList.EMPTY
         edits = history.state()
         sourceArtwork = entryArt()
@@ -645,7 +668,11 @@ class StudioViewModel(private val application: Application) {
         val oldCues = cues
         val oldBeats = beats
         oldBeats.stop()
-        val oldParams = params
+        val oldParams = baseParams
+        val oldMix = stemMix
+        val oldWaves = stemWaves
+        val oldTarget = exportStem
+        var preparedWaves = emptyMap<String, List<FloatArray>>()
         val oldOptions = options
         val oldTags = exportTags
         val oldRepeat = repeatMode
@@ -671,7 +698,10 @@ class StudioViewModel(private val application: Application) {
                 source = previous
                 selection = oldSelection
                 cursor = oldCursor
-                params = oldParams
+                baseParams = oldParams
+                stemMix = oldMix
+                stemWaves = oldWaves
+                exportStem = oldTarget
                 options = oldOptions
                 exportTags = oldTags
                 repeatMode = oldRepeat
@@ -707,16 +737,18 @@ class StudioViewModel(private val application: Application) {
         fun attach(audio: AudioSource, complete: Boolean) {
             if (!attached) {
                 val startRequested = onReady?.let { it.autoStart && sleepTimer.allowAutoplay(it.sleepGeneration) } == true
+                val keepPaused = pausedWhileLoading
                 onReady = null
                 pendingTrack = null
-                if (!startRequested) playbackService?.stopForSourceChange()
+                if (!startRequested && !keepPaused) playbackService?.stopForSourceChange()
                 installTrack(audio, entry, trackUri, linked)
                 val selected = project
                 if (selected != null) {
+                    stemWaves = preparedWaves
                     installEdits(audio, selected.playback(audio.frames, if (linked) oldRepeat else null))
                 } else if (oldProject != null) {
                     // Saved project settings never become the next file's DSP defaults.
-                    params = defaultParams()
+                    baseParams = defaultParams()
                     options = ExportOptions()
                     bypass = false
                     keepTail = true
@@ -733,6 +765,7 @@ class StudioViewModel(private val application: Application) {
                 attached = true
                 loading = false
                 if (startRequested && playbackService?.resumeLoadedTrack() != true) play()
+                if (keepPaused) playbackService?.playbackPaused()
                 if (advance != null && advance.skipped > 0) {
                     val count = trackCountText(advance.skipped)
                     savedEffects.message(appText(R.string.ui_skipped_tracks_unavailable, count))
@@ -766,6 +799,14 @@ class StudioViewModel(private val application: Application) {
                             status = update.stage
                             update.prefix?.let { attach(it, complete = false) }
                         }
+                    }
+                }
+                if (selected != null && selected.session.stemKeys().isNotEmpty()) {
+                    try {
+                        preparedWaves = separation.restore(result, selected.session)
+                    } catch (error: Throwable) {
+                        withContext(NonCancellable + Dispatchers.IO) { result.delete() }
+                        throw error
                     }
                 }
                 if (rollback !== restore) {
@@ -984,6 +1025,7 @@ class StudioViewModel(private val application: Application) {
         if (bypass == value) return
         recordEdit()
         bypass = value
+        exportStem = null
         syncAudio()
     }
 
@@ -1014,6 +1056,7 @@ class StudioViewModel(private val application: Application) {
             }
             Param.PITCH -> {
                 p[id] = value.coerceIn(-24.0, 12.0)
+                if (stemMix != null) p[Param.INDEPENDENT] = 1.0
                 if (p[Param.INDEPENDENT] < 0.5) {
                     p[Param.SPEED] = pitchToSpeed(p[id]).coerceIn(0.25, 2.0)
                 }
@@ -1037,27 +1080,128 @@ class StudioViewModel(private val application: Application) {
             in 48 until Param.EQ_END -> p[Param.EQ] = 1.0
         }
 
-        if (!bypass && params.contentEquals(p)) return
-        recordEdit(gesture)
-        params = p
-        bypass = false
-        syncAudio()
+        apply(p, gesture, id.changesSpeed())
     }
 
     internal fun setSweep(curve: SpeedSweep, gesture: Int? = null) {
-        apply(params.copyOf().also(curve::writeTo), gesture)
+        apply(params.copyOf().also(curve::writeTo), gesture, speed = true)
     }
 
     fun toggle(id: Int, enabled: Boolean) {
         change(id, if (enabled) 1.0 else 0.0)
     }
 
-    private fun apply(updated: DoubleArray, gesture: Int? = null) {
+    private fun apply(updated: DoubleArray, gesture: Int? = null, speed: Boolean = false) {
+        val mix = stemMix
+        if (mix != null) {
+            updateMix(mix.effects(updated, speed), gesture)
+            return
+        }
         if (!bypass && params.contentEquals(updated)) return
         recordEdit(gesture)
-        params = updated
+        baseParams = updated
         bypass = false
         syncAudio()
+    }
+
+    internal fun splitStems(audio: AudioSource, action: studio.audio.stems.SplitAction) {
+        if (busy || loadProgress != null || source?.pcm != audio.pcm || stemMix != null) return
+        val keep = projects.takeIf { it.ready && !it.busy && it.index.broken == 0 }
+            ?.index?.projects?.flatMapTo(mutableSetOf()) { it.session.stemKeys() }
+        separation.start(audio, action, keep, stemWaves.keys) { result ->
+            // The editor can change tracks while a remote job runs.
+            if (source?.pcm != audio.pcm || loadProgress != null || busy || stemMix != null) false
+            else {
+                finishEdit()
+                stemWaves = stemWaves + (result.key to result.waves)
+                updateMix(StemMix.create(result.key, baseParams))
+                saveSession()
+                true
+            }
+        }
+    }
+
+    private fun updateMix(next: StemMix?, group: Int? = null) {
+        if (!bypass && stemMix.matches(next)) return
+        recordEdit(group)
+        stemMix = next
+        if (next == null) exportStem = null
+        bypass = false
+        syncAudio()
+    }
+
+    internal fun closeStems() {
+        if (stemMix != null && !busy) updateMix(null)
+    }
+
+    internal fun selectStem(stem: Stem) {
+        val mix = stemMix ?: return
+        if (mix.track == stem) return
+        finishEdit()
+        stemMix = mix.copy(selected = stem.ordinal)
+        scheduleSessionSave()
+    }
+
+    internal fun stemMute(stem: Stem) {
+        val mix = stemMix ?: return
+        updateMix(mix.edit(stem.ordinal) { it.copy(muted = !it.muted, solo = false) })
+    }
+
+    internal fun stemSolo(stem: Stem) {
+        val mix = stemMix ?: return
+        updateMix(mix.edit(stem.ordinal) { it.copy(solo = !it.solo, muted = false) })
+    }
+
+    internal fun allStems(instrumental: Boolean) {
+        val mix = stemMix ?: return
+        updateMix(mix.copy(lanes = mix.lanes.mapIndexed { index, lane ->
+            lane.copy(muted = instrumental && index == Stem.VOCALS.ordinal, solo = false)
+        }))
+    }
+
+    internal fun resetStemLevels() {
+        val mix = stemMix ?: return
+        val reset = mix.resetLevels()
+        if (reset === mix) return
+        // A single edit, including the master. Keep original monitoring as it was.
+        recordEdit()
+        stemMix = reset
+        syncAudio()
+    }
+
+    internal fun setMaster(value: Double, dragging: Boolean = false) {
+        if (!value.isFinite()) return
+        val mix = stemMix
+        if (mix == null) change(Param.VOLUME, value)
+        else updateMix(mix.copy(master = value.coerceIn(0.0, 300.0)), if (dragging) -3 else null)
+    }
+
+    internal fun stemVolume(stem: Stem, value: Double) {
+        val mix = stemMix ?: return
+        if (!value.isFinite()) return
+        updateMix(mix.edit(stem.ordinal) {
+            it.copy(values = it.values.copyOf().apply { this[Param.VOLUME] = value.coerceIn(0.0, 300.0) })
+        }, -10 - stem.ordinal)
+    }
+
+    internal fun laneSelection(): TrimSelection =
+        stemMix?.focus?.selection(source?.frames ?: 0L) ?: selection
+
+    internal fun stemTrim(from: Long, to: Long, snap: Boolean = true) {
+        val region = laneSelection()
+        val (left, right) = if (snap) beats.trim(from, to, region.a, region.b, region.frames, region.inside)
+            else from to to
+        stemWindow(region.changed(left, right), dragging = true)
+    }
+
+    internal fun stemWindow(region: TrimSelection, dragging: Boolean = false) {
+        val mix = stemMix ?: return
+        if (source?.frames != region.frames) return
+        updateMix(mix.edit(mix.selected) { it.window(region) }, if (dragging) -2 else null)
+    }
+
+    internal fun chooseStemExport(stem: Stem?) {
+        if (!busy && stemMix != null && !bypass) exportStem = stem
     }
 
     fun preset(name: String) {
@@ -1110,7 +1254,7 @@ class StudioViewModel(private val application: Application) {
     }
 
     private fun originalSound(): Boolean {
-        if (loadProgress != null) return false
+        if (loadProgress != null || stemMix != null && !bypass) return false
         val audio = source ?: return false
 
         if (start != 0L || end != audio.frames) return false
@@ -1139,9 +1283,12 @@ class StudioViewModel(private val application: Application) {
             (p[Param.EQ] < 0.5 || (0 until 10).all { p[Param.gain(it)] == 0.0 })
     }
 
-    internal fun exportPlan(): ExportPlan = planExport(
-        source?.name ?: "Audio.wav", options, originalSound(), exportTags != null
-    )
+    internal fun exportPlan(): ExportPlan {
+        val name = source?.name ?: "Audio.wav"
+        val target = exportStem?.takeIf { stemMix != null && !bypass }
+        val title = if (target == null) name else name.substringBeforeLast('.') + " · " + target.title + ".wav"
+        return planExport(title, options, originalSound(), exportTags != null)
+    }
 
     internal fun sourceTags(): TrackTags {
         val tags = sourceArtwork
@@ -1182,13 +1329,23 @@ class StudioViewModel(private val application: Application) {
     internal fun prepareExport(): String? {
         val audio = source ?: return null
         if (busy || streaming || loadProgress != null) return null
+        if (!bypass && exportStem == null && stemMix?.mask == 0) {
+            openError = localText("Включите хотя бы одну дорожку", "Unmute at least one track", "Увімкніть хоча б одну доріжку")
+            return null
+        }
         pause()
-        return audio.pcm.name
+        return exportIdentity(audio)
+    }
+
+    // A separation can finish while Android's document picker is open.
+    private fun exportIdentity(audio: AudioSource): String {
+        val active = stemMix?.takeUnless { bypass } ?: return audio.pcm.name
+        return audio.pcm.name + "/" + active.key + "/" + (exportStem?.id ?: "mix")
     }
 
     internal fun export(destination: Uri, split: Boolean, expected: String?) {
         val audio = source ?: return
-        if (busy || streaming || loadProgress != null || expected != audio.pcm.name) {
+        if (busy || streaming || loadProgress != null || expected != exportIdentity(audio)) {
             openError = appText(R.string.ui_the_track_changed_open_the_save_dialog)
             return
         }
@@ -1197,7 +1354,8 @@ class StudioViewModel(private val application: Application) {
         exporting = true
         progress = 0f
 
-        val config = currentConfig().let { it.copy(params = it.params.copyOf()) }
+        val config = currentConfig(forExport = true).let { it.copy(params = it.params.copyOf()) }
+        config.stems?.let { separation.log.append("export start mask=${it.audible}") }
         val sections = if (split) cues else null
         val plan = exportPlan()
         val overrides = exportTags
@@ -1219,6 +1377,7 @@ class StudioViewModel(private val application: Application) {
                     }
                 }
 
+                if (config.stems != null) separation.log.append("export done frames=${result.frames} bytes=${result.bytes}")
                 val size = String.format(Locale.US, "%.2f", result.bytes / 1048576.0)
 
                 val db = result.peak?.let {
@@ -1233,8 +1392,10 @@ class StudioViewModel(private val application: Application) {
                     if (db != null) append(appText(R.string.ui_peak_db, db))
                 }
             } catch (cancel: CancellationException) {
+                if (config.stems != null) separation.log.append("export cancelled")
                 status = appText(R.string.ui_export_canceled)
             } catch (error: Exception) {
+                if (config.stems != null) separation.log.append("export failed ${studio.audio.stems.errorCode(error)}")
                 status = when {
                     error.isStorageFull() -> appText(R.string.ui_not_enough_space_to_export)
                     error.message == appText(R.string.ui_select_the_artwork_again) -> appText(R.string.ui_select_the_artwork_again)
@@ -1309,7 +1470,7 @@ class StudioViewModel(private val application: Application) {
     private fun savePersistentSettings() {
         if (loadProgress != null || activeProject != null || restoring) return
         val values = JSONArray()
-        params.forEach { values.put(it) }
+        baseParams.forEach { values.put(it) }
 
         preferences.edit()
             .putString("persistent_dsp_v3", values.toString())
@@ -1342,7 +1503,7 @@ class StudioViewModel(private val application: Application) {
             val restored = JSONArray(data).readDspParams()
             require(restored[Param.SPEED] in 0.25..2.0)
 
-            params = restored
+            baseParams = restored
 
             repeatMode = RepeatMode.restore(preferences.getString("persistent_repeat", null), preferences.getBoolean("persistent_loop", false))
             bypass = preferences.getBoolean("persistent_bypass", false)
@@ -1670,7 +1831,8 @@ class StudioViewModel(private val application: Application) {
             end = selection.b,
             removeInside = selection.inside,
             cursor = playerPosition(),
-            params = params.copyOf(),
+            params = baseParams.copyOf(),
+            stems = stemMix,
             repeat = repeatMode,
             bypass = bypass,
             keepTail = keepTail,
@@ -1743,7 +1905,9 @@ class StudioViewModel(private val application: Application) {
         cues = saved.notes.cues
         history = EditTimeline(notes = saved.notes)
         edits = history.state()
-        params = saved.params
+        baseParams = saved.params
+        stemMix = saved.stems
+        exportStem = null
         repeatMode = saved.repeat
         bypass = saved.bypass
         keepTail = saved.keepTail
@@ -1782,12 +1946,12 @@ class StudioViewModel(private val application: Application) {
         return pcm to next
     }
 
-    private data class JoinOptions(val config: EngineConfig, val choice: TrackTransition, val seconds: Int)
+    private data class JoinOptions(val config: EngineConfig, val choice: TrackTransition, val seconds: Int, val nextParams: DoubleArray)
 
     private fun joinOptions(): JoinOptions? {
         if (transition == TrackTransition.NORMAL || activeProject != null || start != 0L || end != source?.frames)
             return null
-        return JoinOptions(currentConfig(forPlayback = true), transition, crossfadeSeconds)
+        return JoinOptions(currentConfig(forPlayback = true), transition, crossfadeSeconds, if (bypass) neutral else baseParams)
     }
 
     // Keep the decoded file available for ordinary Next even when the user
@@ -1795,7 +1959,7 @@ class StudioViewModel(private val application: Application) {
     private suspend fun offerTransition(previous: File, next: LibraryTrack, audio: AudioSource) {
         snapshotFlow { joinOptions() }.collectLatest { options ->
             options ?: return@collectLatest
-            val plan = TransitionPlan.create(options.config, audio.frames, options.choice, options.seconds)
+            val plan = TransitionPlan.create(options.config, audio.frames, options.choice, options.seconds, options.nextParams)
                 ?: return@collectLatest
             while (true) {
                 val wait = plan.waitMillis(playerPosition())
@@ -1884,11 +2048,17 @@ class StudioViewModel(private val application: Application) {
 
                 val audio = withContext(Dispatchers.IO) { sessionStore.restoreAudio(saved) }
 
-                installEdits(audio, saved)
-                if (saved.projectId == null) restorePersistentSettings()
+                val restoredStems = runCatching { separation.restore(audio, saved) }
+                stemWaves = restoredStems.getOrDefault(emptyMap())
+                val opened = if (restoredStems.isSuccess) saved
+                    else saved.copy(stems = null, notes = ClipNotes(saved.notes.cues))
+                installEdits(audio, opened)
+                if (saved.projectId == null && saved.stemKeys().isEmpty()) restorePersistentSettings()
                 loadArtwork(audio)
                 playing = false
-                status = appText(R.string.ui_last_project_restored)
+                status = if (restoredStems.isSuccess) appText(R.string.ui_last_project_restored)
+                    else localText("Не удалось восстановить стемы. Открыт оригинал.",
+                        "Couldn’t restore the stems. Opened the original.", "Не вдалося відновити стеми. Відкрито оригінал.")
             } catch (error: Exception) {
                 sessionStore.clear()
                 status = appText(R.string.ui_couldnt_restore_project, error.message)

@@ -30,7 +30,7 @@ internal fun ArchiveAction(vm: StudioViewModel, save: () -> Unit) {
     if (!inSelection) Text(appText(R.string.ui_add_a_marker_inside_the_selection_to),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (!preview) return
-    val config = vm.currentConfig()
+    val config = vm.currentConfig(forExport = true)
     val pieces = remember(cues, config.params, config.start, config.end, config.keepTail) {
         wavePieces(cues, config.start, config.end, config.params, config.outputFrames)
     }

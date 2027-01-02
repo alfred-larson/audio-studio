@@ -24,13 +24,15 @@ import kotlin.math.min
 
 internal data class RailColors(
     val low: Color, val high: Color, val bed: Color,
-    val speed: Boolean = false, val toggle: Boolean = false
+    val speed: Boolean = false, val toggle: Boolean = false, val trip: Boolean = false
 )
 
 /** The shader is confined to the control, with no background capture or offscreen layer.
  * The scene underneath is rendered by the existing panel pass. */
 internal class ControlLens(private val appearance: Appearance, private val native: NativeLens?, val slot: SceneLens?) {
     private var cap: Path? = null
+    private var spectrum: TripGradient? = null
+    private var spectrumWidth = 0f
 
     fun draw(
         scope: DrawScope, tint: Color, x: Float = scope.center.x, width: Float = scope.size.width,
@@ -72,6 +74,14 @@ internal class ControlLens(private val appearance: Appearance, private val nativ
             val span = (end - start) * fraction
             if (track.speed && span > 0f) {
                 drawSpeedFill(track, start, span, r, fraction, shimmer)
+            } else if (track.trip && span > 0f) {
+                if (spectrumWidth != w) {
+                    spectrumWidth = w
+                    spectrum = TripGradient(w * 1.2f, appearance.dark)
+                }
+                spectrum?.let {
+                    drawRoundRect(it.at(shimmer), Offset(start - r, y - r), Size(span + thickness, thickness), CornerRadius(r))
+                }
             } else if (span > 0f) {
                 val gradient = Brush.horizontalGradient(listOf(track.low, track.high), start, end)
                 drawRoundRect(gradient, Offset(start - r, y - r), Size(span + thickness, thickness), CornerRadius(r))
@@ -117,7 +127,7 @@ internal class NativeLens(private val assets: android.content.res.AssetManager) 
     ) {
         val dp = scope.density
         program.setFloatUniform("box", x, scope.center.y, width * .5f, height * .5f)
-        program.setFloatUniform("shape", radius, dp)
+        program.setFloatUniform("shape", radius, dp, if (track == null && a.iridescentGlass) 1f else 0f)
         program.setFloatUniform("optics", a.glassDepth * .01f, a.glassDispersion * .01f,
             a.glassHighlights * .01f, lift)
         color("tint", tint)
@@ -129,7 +139,9 @@ internal class NativeLens(private val assets: android.content.res.AssetManager) 
             program.setFloatUniform("phase", shimmer)
             program.setFloatUniform("railKind", when {
                 track.toggle -> 2f
+                track.speed && track.trip -> -3f
                 track.speed -> 1f
+                track.trip -> if (a.dark) -1f else -2f
                 else -> 0f
             })
         }

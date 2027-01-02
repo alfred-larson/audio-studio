@@ -631,6 +631,8 @@ class Engine {
     const float* data;
     int64_t total;
     bool growing = false;
+    int64_t laneA = 0, laneB = 0;
+    bool silenceInside = false;
     int64_t start = 0;
     int64_t end = 0;
     int64_t cutAt = 0;
@@ -675,6 +677,17 @@ public:
     double peak = 0;
     bool finished = false;
     uint64_t loopIteration = 0;
+
+    virtual ~Engine() = default;
+
+    // Editing a single lane leaves silence on the common timeline. A zero
+    // width range means the entire lane is enabled. Gate before the effects
+    // so that delay and reverb can ring out across a muted region.
+    void setLaneWindow(int64_t a, int64_t b, bool inside) {
+        laneA = a;
+        laneB = b;
+        silenceInside = inside;
+    }
 
     Engine(const float* source, int64_t frames) :
         data(source), total(frames), end(frames) {
@@ -923,7 +936,7 @@ public:
         for (auto& filter : filters) filter.clear();
     }
 
-    int process(float* output, int count) {
+    virtual int process(float* output, int count) {
         if (!configured || finished) return 0;
 
         peak = 0;
@@ -1005,6 +1018,20 @@ public:
                 }
 
                 double fade = 1.0;
+                if (laneB > laneA) {
+                    double frame = reader.reverse ? end - 1 - (position - start) : position;
+                    if (frame >= cutAt) frame += cutFrames;
+                    // Short edge fades avoid hard clicks at a lane-only cut.
+                    if (silenceInside) {
+                        fade = clamp(std::max(laneA - frame, frame - laneB + 1.) / 96., 0., 1.);
+                    } else if (frame < laneA || frame >= laneB) {
+                        fade = 0.;
+                    } else {
+                        const double edge = std::min(96., (laneB - laneA) * .5);
+                        if (laneA > 0) fade = std::min(fade, (frame - laneA + 1.) / edge);
+                        if (laneB < total) fade = std::min(fade, (laneB - frame) / edge);
+                    }
+                }
                 if (g[29] > 0.0) {
                     const double played = moving ? sweep.time : (position - start) / speed;
                     fade = std::min(fade, played / g[29]);

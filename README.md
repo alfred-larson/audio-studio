@@ -4,7 +4,7 @@
 
 Music player and audio editor for Android 8.0+.
 
-**[Stable APK](https://github.com/alfred-larson/audio-studio/releases/latest)** · [6.31.2 beta](https://github.com/alfred-larson/audio-studio/releases/tag/v6.31.2) · [Build](#build) · [Русский](README.ru.md)
+**[Stable APK](https://github.com/alfred-larson/audio-studio/releases/latest)** · [Build](#build) · [Русский](README.ru.md)
 
 ## Effects
 

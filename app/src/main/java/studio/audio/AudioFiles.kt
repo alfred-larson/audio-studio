@@ -42,6 +42,7 @@ data class ExportResult(
 )
 
 class AudioFiles(private val context: Context) {
+    internal val stemPacks = studio.audio.stems.StemPacks(File(context.noBackupFilesDir, "stem-bank"))
 
     private val directory = File(context.noBackupFilesDir, "audio-work").apply {
         mkdirs()
@@ -89,7 +90,7 @@ class AudioFiles(private val context: Context) {
         return bytes
     }
 
-    private suspend fun ffmpeg(arguments: List<String>) {
+    internal suspend fun ffmpeg(arguments: List<String>) {
         currentCoroutineContext().ensureActive()
 
         val done = CountDownLatch(1)

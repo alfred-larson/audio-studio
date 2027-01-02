@@ -69,6 +69,7 @@ private fun Modifier.slidingLens(
     lift: State<Float>, tint: Color, strength: State<Float>
 ): Modifier {
     val lens = rememberControlLens()
+    val trip = LocalTripPhase.current
     return sceneLens(lens).graphicsLayer().drawBehind {
         val x = bounds.clamp(center.value)
         val base = bounds.widthAt(x) * size.width
@@ -80,7 +81,8 @@ private fun Modifier.slidingLens(
         val middle = (x * size.width + sign(lean) * stretch * .33f)
             .coerceIn(w * .5f, size.width - w * .5f)
         val radius = minOf(w * .5f, h * .5f, a.buttonRadius * density)
-        val glass = tint.copy(alpha = .21f + (a.actionTint - .21f) * strength.value)
+        val dye = trip?.let { tripColor(it.floatValue + x * .6f, a.dark) } ?: tint
+        val glass = dye.copy(alpha = .21f + (a.actionTint - .21f) * strength.value)
         scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
             lens.draw(this, glass, middle, w, h, radius, maxOf(press, 1f - strength.value))
         }
@@ -97,6 +99,7 @@ internal fun StudioSegments(
 ) {
     val a = LocalAppearance.current
     val scheme = MaterialTheme.colorScheme
+    val activeInk = if (LocalTripPhase.current != null) a.tripInk else scheme.onPrimary
     val bounds = remember(weights) { SegmentBounds(weights) }
     val drag = remember(bounds, a.liquidGlass, a.expressive, enabled) { LensDrag() }
     val position = drag.position
@@ -154,8 +157,8 @@ internal fun StudioSegments(
             ) {
                 val ink = when {
                     i != active -> scheme.onSurface
-                    strength == null -> scheme.onPrimary
-                    else -> lerp(scheme.onSurface, scheme.onPrimary,
+                    strength == null -> activeInk
+                    else -> lerp(scheme.onSurface, activeInk,
                         ((strength.value - .30f) * 3f).coerceIn(0f, 1f))
                 }
                 label(i, ink)

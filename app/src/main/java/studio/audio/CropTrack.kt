@@ -24,13 +24,20 @@ import kotlin.math.*
 
 /** A two-handle overview. Vertical motion always belongs to the scrolling editor. */
 @Composable
-internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
+internal fun CropTrack(vm: StudioViewModel, audio: AudioSource, stem: Stem? = null) {
     val total = audio.frames
     if (total <= 0L) return
     val current by rememberUpdatedState(total)
     val haptics = rememberPixelHaptics()
     val scheme = MaterialTheme.colorScheme
-    val region = vm.selection
+    fun selection() = if (stem == null) vm.selection else vm.laneSelection()
+    fun drag(a: Long, b: Long, move: Boolean = false) {
+        if (stem != null) {
+            if (vm.stemMix?.track == stem) vm.stemTrim(a, b, snap = !move)
+        } else if (move) vm.crop(a, b, gesture = true)
+        else vm.trim(a, b)
+    }
+    val region = selection()
     val start = region.a
     val end = region.b
     val inside = region.inside
@@ -56,12 +63,12 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
         samples
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().height(68.dp).pointerInput(audio.pcm, inset, inside) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(68.dp).pointerInput(audio.pcm, inset, inside, stem) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val n = current
             val span = size.width - 2 * inset
-            val selected = vm.selection
+            val selected = selection()
             if (span <= 0 || selected.frames != n || selected.inside != inside || vm.busy) return@awaitEachGesture
             val action = CropGesture(selected.range, n, down.position.x - inset, span, 26.dp.toPx(), inside)
             var moving = false
@@ -86,7 +93,7 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
                                 else {
                                     val next = action.outsideTap()
                                     if (next != action.selection) {
-                                        vm.trim(next.start, next.end)
+                                        drag(next.start, next.end)
                                         vm.finishEdit()
                                     }
                                 }
@@ -98,8 +105,7 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
                     move.consume()
                     val snap = vm.beats.grid?.takeIf { vm.beats.magnetic }
                     val next = action.drag(move.position.x - inset) { frame -> snap?.nearest(frame, n) ?: frame }
-                    if (action.grab == CropGrab.CLIP) vm.crop(next.start, next.end, gesture = true)
-                    else vm.trim(next.start, next.end)
+                    drag(next.start, next.end, move = action.grab == CropGrab.CLIP)
                 }
             } finally {
                 if (moving) vm.finishEdit()
@@ -136,7 +142,7 @@ internal fun CropTrack(vm: StudioViewModel, audio: AudioSource) {
             fun update(next: Long): Boolean {
                 val value = next.coerceIn(lo, hi)
                 if (value == frame) return false
-                if (isLeft) vm.trim(value, vm.selection.b) else vm.trim(vm.selection.a, value)
+                if (isLeft) drag(value, selection().b) else drag(selection().a, value)
                 vm.finishEdit()
                 return true
             }

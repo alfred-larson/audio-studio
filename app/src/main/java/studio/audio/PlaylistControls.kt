@@ -375,7 +375,9 @@ internal fun SavedTrackRow(
     ) {
         LibraryCover(vm, track.uri, current)
         Spacer(Modifier.width(12.dp))
-        TrackLabels(Modifier.weight(1f), track.title, track.detail, current, scrollTitle = true)
+        val iris = LocalAppearance.current.iris
+        TrackLabels(Modifier.weight(1f), track.title, if (iris) track.description else track.detail, current,
+            scrollTitle = true, duration = if (iris) durationLabel(track.seconds) else "")
         if (track.remote) when {
             vm.offline.saved(track) -> StudioIcon(Glyph.Download, appText(R.string.ui_available_offline), Modifier.size(17.dp), colors.primary)
             vm.offline.queued(track) -> StudioIcon(Glyph.AccessTime, appText(R.string.ui_playlist_controls_saving), Modifier.size(17.dp), colors.primary)

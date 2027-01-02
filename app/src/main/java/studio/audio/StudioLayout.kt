@@ -17,8 +17,10 @@ internal enum class LayoutZone(
     private val caption: StudioLabel, val labels: Map<String, StudioLabel>, visibleCount: Int = labels.size
 ) {
     EDITOR(StudioLabel("Студия", "Studio", "Студія"), linkedMapOf(
-        "player" to StudioLabel("Плеер", "Player", "Плеєр"), "crop" to StudioLabel("Обрезка аудио", "Trim audio", "Обрізка аудіо"), "presets" to StudioLabel("Пресеты", "Presets", "Пресети"),
-        "main" to StudioLabel("Основные эффекты", "Main effects", "Основні ефекти"), "reverb" to StudioLabel("Реверберация", "Reverb", "Реверберація"), "bass" to StudioLabel("Усиление баса", "Bass boost", "Підсилення басів"),
+        "player" to StudioLabel("Плеер", "Player", "Плеєр"),
+        "crop" to StudioLabel("Обрезка аудио", "Trim audio", "Обрізка аудіо"), "presets" to StudioLabel("Пресеты", "Presets", "Пресети"),
+        "main" to StudioLabel("Основные эффекты", "Main effects", "Основні ефекти"), "stems" to StudioLabel("Стемы", "Stems", "Стеми"),
+        "reverb" to StudioLabel("Реверберация", "Reverb", "Реверберація"), "bass" to StudioLabel("Усиление баса", "Bass boost", "Підсилення басів"),
         "orbit" to StudioLabel("8D Audio"), "eq-header" to StudioLabel("Эквалайзер", "Equalizer", "Еквалайзер"), "echo" to StudioLabel("Задержка и эхо", "Delay and echo", "Затримка й відлуння"),
         "stereo" to StudioLabel("Стерео и баланс", "Stereo and balance", "Стерео й баланс"), "color" to StudioLabel("Реверс и окраска звука", "Reverse and tone", "Реверс і забарвлення звуку"),
         "filters" to StudioLabel("Частотные фильтры", "Frequency filters", "Частотні фільтри"), "dynamics" to StudioLabel("Компрессор и лимитер", "Compressor and limiter", "Компресор і лімітер"), "advanced-speed" to StudioLabel("Скорость · дополнительно", "Advanced speed controls", "Додаткові налаштування швидкості"),
@@ -104,13 +106,13 @@ internal data class StudioLayout private constructor(private val zones: Map<Layo
     fun editor(hasTrack: Boolean): List<String> = visible(LayoutZone.EDITOR).filter {
         when (it) {
             "player" -> !hasTrack || player().isNotEmpty()
-            "crop" -> hasTrack
+            "crop", "stems" -> hasTrack
             "main" -> effects(hasTrack).isNotEmpty()
             else -> true
         }
     }
 
-    fun encode(): String = LayoutZone.entries.joinToString(";") { zone ->
+    fun encode(): String = LayoutZone.entries.joinToString(";", prefix = "v=2;") { zone ->
         zone.name + "=" + get(zone).joinToString(",") { if (it.shown) it.id else "-" + it.id }
     }
 
@@ -128,7 +130,15 @@ internal data class StudioLayout private constructor(private val zones: Map<Layo
                     if (id in zone.labels && seen.add(id)) LayoutSlot(id, id == item) else null
                 }
                 // Restore newly introduced slots without moving any existing ones.
-                known + zone.defaults.filter { it.id !in seen }
+                val merged = known + zone.defaults.filter { it.id !in seen }
+                if (zone != LayoutZone.EDITOR) return@associateWith merged
+                // Migrate the original beta order once. A later manual move back to the player must stick.
+                val oldOrder = "v" !in rows && merged.take(5).map { it.id } ==
+                    listOf("player", "stems", "crop", "presets", "main")
+                if ("stems" in seen && !oldOrder) merged else merged.toMutableList().apply {
+                    val slot = removeAt(indexOfFirst { it.id == "stems" })
+                    add(indexOfFirst { it.id == "main" } + 1, slot)
+                }
             })
         }
     }

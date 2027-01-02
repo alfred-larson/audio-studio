@@ -32,9 +32,9 @@ import kotlin.math.sin
 
 @Composable
 internal fun StudioMark(modifier: Modifier) {
-    val dark = LocalAppearance.current.dark
-    val brand = if (dark) Color.White else Color.Black
-    val ink = if (dark) Color.Black else Color.White
+    val a = LocalAppearance.current
+    val brand = if (a.iris) MaterialTheme.colorScheme.primary else if (a.dark) Color.White else Color.Black
+    val ink = if (a.iris) MaterialTheme.colorScheme.onPrimary else if (a.dark) Color.Black else Color.White
     Box(modifier.clip(RoundedCornerShape(33)).drawWithCache {
         val heights = floatArrayOf(.16f, .34f, .53f, .25f, .44f, .17f)
         onDrawBehind {

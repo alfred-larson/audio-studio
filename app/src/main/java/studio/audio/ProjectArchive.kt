@@ -5,6 +5,8 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import studio.audio.stems.StemPacks
+import studio.audio.stems.track
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -40,18 +42,22 @@ internal object ProjectArchive {
 
     private fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
     private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
-    private fun sums(metadata: ByteArray, cover: ByteArray?, original: String) = buildString {
+    private fun sums(metadata: ByteArray, cover: ByteArray?, original: String, tracks: Map<String, String>) = buildString {
         append(hash(metadata)).append("  $MANIFEST\n")
         if (cover != null) append(hash(cover)).append("  $COVER\n")
         append(original).append("  $AUDIO\n")
+        tracks.forEach { (path, hash) -> append(hash).append("  ").append(path).append('\n') }
     }.toByteArray()
 
-    private fun manifest(project: StudioProject): ByteArray {
+    private fun trackName(group: Int, stem: Stem) = "stems/$group/${stem.id}.wav"
+
+    private fun manifest(project: StudioProject, sizes: List<Long>): ByteArray {
         val fields = encodeSession(project.session)
         for (key in listOf("original", "pcm", "track", "project_id")) fields.remove(key)
         return JSONObject().apply {
             put("format", FORMAT)
-            put("version", 1)
+            put("version", if (sizes.isEmpty()) 1 else 2)
+            if (sizes.isNotEmpty()) put("stem_bytes", JSONArray(sizes))
             put("title", projectTitle(project.title))
             put("frames", project.frames)
             put("bytes", project.bytes)
@@ -133,9 +139,15 @@ internal object ProjectArchive {
         return sha.digest().hex()
     }
 
+    // Keep the no-stems overload for old callers and version-one round trips.
     suspend fun write(
         output: OutputStream, project: StudioProject, original: File, cover: ByteArray?,
         progress: (Int) -> Unit = {}
+    ) = write(output, project, original, cover, null, progress)
+
+    suspend fun write(
+        output: OutputStream, project: StudioProject, original: File, cover: ByteArray?,
+        packs: StemPacks?, progress: (Int) -> Unit = {}
     ) {
         require(project.bytes in 1..MAX_BYTES && original.length() == project.bytes)
         require(project.frames in 1..MAX_BYTES / 8)
@@ -144,7 +156,14 @@ internal object ProjectArchive {
         else require(cover != null && cover.size <= COVER_JPEG_LIMIT && hash(cover) == key) {
             localText("В проекте не хватает обложки", "Project artwork is missing", "Немає обкладинки проєкту")
         }
-        val manifest = manifest(project)
+        val tracks = linkedMapOf<String, File>()
+        project.session.stemKeys().forEachIndexed { index, hash ->
+            val dir = requireNotNull(packs).verify(hash, project.blob, project.frames)
+            for (stem in Stem.entries) tracks[trackName(index, stem)] = dir.track(stem)
+        }
+        val sizes = tracks.values.map { it.length() }
+        val manifest = manifest(project, sizes)
+        val bytes = TransferProgress(project.bytes + sizes.sum(), progress)
         ZipOutputStream(output.buffered(BLOCK)).use { zip ->
             fun add(name: String, data: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
@@ -155,10 +174,33 @@ internal object ProjectArchive {
             zip.setLevel(Deflater.NO_COMPRESSION)
             if (cover != null) add(COVER, cover)
             zip.putNextEntry(ZipEntry(AUDIO))
-            val digest = original.inputStream().use { copy(it, zip, project.bytes, progress) }
+            val digest = original.inputStream().use { copy(it, zip, project.bytes, bytes.part(project.bytes)) }
             zip.closeEntry()
             check(digest == project.blob) { localText("Оригинал проекта повреждён", "The original audio in this project is damaged", "Оригінальне аудіо в проєкті пошкоджено") }
-            add(CHECKSUMS, sums(manifest, cover, digest))
+            val hashes = tracks.mapValues { (path, wav) ->
+                zip.putNextEntry(ZipEntry(path))
+                val hash = wav.inputStream().use { copy(it, zip, wav.length(), bytes.part(wav.length())) }
+                zip.closeEntry()
+                hash
+            }
+            add(CHECKSUMS, sums(manifest, cover, digest, hashes))
+        }
+    }
+
+    private class TransferProgress(private val total: Long, val report: (Int) -> Unit) {
+        private var sent = 0L
+        private var last = 0
+
+        fun part(length: Long): (Int) -> Unit {
+            val before = sent
+            sent += length
+            return { percent ->
+                val value = ((before * 100 + length * percent) / total).toInt().coerceAtMost(99)
+                if (value > last) {
+                    last = value
+                    report(value)
+                }
+            }
         }
     }
 
@@ -166,6 +208,10 @@ internal object ProjectArchive {
      * it until verification and an independent audio probe both succeed. */
     suspend fun read(
         input: InputStream, scratch: File, available: Long, progress: (Int) -> Unit = {}
+    ): ProjectCopy = read(input, scratch, available, null, progress)
+
+    suspend fun read(
+        input: InputStream, scratch: File, available: Long, packs: StemPacks?, progress: (Int) -> Unit = {}
     ): ProjectCopy = ZipInputStream(input.buffered(BLOCK)).use { zip ->
         fun open(name: String, max: Long) {
             val entry = zip.nextEntry
@@ -187,7 +233,8 @@ internal object ProjectArchive {
         }
         val raw = small(MANIFEST, MAX_JSON)
         val header = parse(raw)
-        require(header.getString("format") == FORMAT && header.getInt("version") == 1) {
+        val version = header.getInt("version")
+        require(header.getString("format") == FORMAT && version in 1..2) {
             localText("Формат проекта не поддерживается", "Unsupported project format", "Непідтримуваний формат проєкту")
         }
         val title = projectTitle(header.getString("title"))
@@ -198,6 +245,19 @@ internal object ProjectArchive {
             localText("Недостаточно места для проекта", "Not enough space for this project", "Недостатньо місця для проєкту")
         }
         val edit = session(header.getJSONObject("edit"), frames)
+        val keys = edit.stemKeys()
+        require((version == 2) == keys.isNotEmpty())
+        val sizes = if (version == 1) emptyList() else {
+            val array = header.getJSONArray("stem_bytes")
+            require(packs != null && array.length() == keys.size * Stem.entries.size)
+            List(array.length()) { i ->
+                array.getLong(i).also { n ->
+                    require(n in 48..minOf(studio.audio.stems.MAX_BYTES, frames * 147L / 160L * 4 + 1024 * 1024))
+                }
+            }
+        }
+        require(sizes.sum() <= available - OFFLINE_RESERVE - bytes)
+        val transfer = TransferProgress(bytes + sizes.sum(), progress)
         val wave = header.getJSONArray("wave")
         require(wave.length() <= 72)
         val preview = IntArray(wave.length()) { wave.getInt(it).coerceIn(0, 100) }
@@ -209,11 +269,32 @@ internal object ProjectArchive {
         open(AUDIO, bytes)
         require(scratch.isFile && scratch.length() == 0L)
         val digest = FileOutputStream(scratch).use { output ->
-            copy(zip, output, bytes, progress).also { output.fd.sync() }
+            copy(zip, output, bytes, transfer.part(bytes)).also { output.fd.sync() }
         }
-        check(small(CHECKSUMS, 512).contentEquals(sums(raw, cover, digest)) && zip.nextEntry == null) {
-            localText("Проверьте целостность архива проекта", "Check the project archive for damage", "Перевірте цілісність архіву проєкту")
+        val staged = linkedMapOf<String, File>()
+        val hashes = linkedMapOf<String, String>()
+        try {
+            keys.forEachIndexed { index, key ->
+                val dir = requireNotNull(packs).temporary()
+                staged[key] = dir
+                for (stem in Stem.entries) {
+                    val path = trackName(index, stem)
+                    val length = sizes[hashes.size]
+                    open(path, length)
+                    hashes[path] = FileOutputStream(dir.track(stem)).use { output ->
+                        copy(zip, output, length, transfer.part(length)).also { output.fd.sync() }
+                    }
+                }
+                require(packs.keyFor(dir, digest, frames) == key)
+            }
+            check(small(CHECKSUMS, 2048).contentEquals(sums(raw, cover, digest, hashes)) && zip.nextEntry == null) {
+                localText("Проверьте целостность архива проекта", "Check the project archive for damage", "Перевірте цілісність архіву проєкту")
+            }
+            currentCoroutineContext().ensureActive()
+            staged.forEach { (key, dir) -> requireNotNull(packs).publish(dir, digest, frames, key) }
+            ProjectCopy(title, frames, edit, preview, cover)
+        } finally {
+            staged.values.forEach { it.deleteRecursively() }
         }
-        ProjectCopy(title, frames, edit, preview, cover)
     }
 }

@@ -43,7 +43,7 @@ internal fun LibraryQuery(
     value: String, update: (String) -> Unit, placeholder: String,
     close: (() -> Unit)? = null, filters: (() -> Unit)? = null,
     collection: (() -> Unit)? = null, focusOnOpen: Boolean = false,
-    maxLength: Int = 180, submit: (() -> Unit)? = null
+    maxLength: Int = 180, recognize: (() -> Unit)? = null, submit: (() -> Unit)? = null
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(close != null) {
@@ -80,6 +80,11 @@ internal fun LibraryQuery(
                         StudioIcon(Glyph.Forward, appText(R.string.ui_search), Modifier.size(21.dp))
                     }
                 }
+            }
+        }) else if (recognize != null) ({
+            StudioActionButton(onClick = { keyboard?.hide(); recognize() },
+                modifier = Modifier.padding(end = 4.dp).size(44.dp)) {
+                StudioIcon(Glyph.Mic, recognitionTitle(), Modifier.size(23.dp))
             }
         }) else if (collection != null) ({
             IconButton(onClick = { keyboard?.hide(); collection() }) {
@@ -172,7 +177,8 @@ internal fun matchingTracks(tracks: List<LibraryTrack>, input: String) = searchR
 
 @Composable
 internal fun TrackLabels(
-    modifier: Modifier, title: String, detail: String, current: Boolean = false, scrollTitle: Boolean = false
+    modifier: Modifier, title: String, detail: String, current: Boolean = false, scrollTitle: Boolean = false,
+    duration: String = ""
 ) {
     val colors = MaterialTheme.colorScheme
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -181,7 +187,13 @@ internal fun TrackLabels(
         if (scrollTitle) SongTitle(title, fontSize = 14.sp, fontWeight = weight, color = ink)
         else Text(title, fontSize = 14.sp, fontWeight = weight, color = ink,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (detail.isNotBlank()) Text(detail, fontSize = 12.sp,
+        if (duration.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (detail.isNotBlank()) Text(detail, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 15.sp,
+                    color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(duration, fontSize = 12.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant, maxLines = 1)
+            }
+        } else if (detail.isNotBlank()) Text(detail, fontSize = 12.sp,
             color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

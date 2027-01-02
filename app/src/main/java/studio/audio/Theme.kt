@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -115,9 +116,13 @@ internal fun Color.contrasting(dark: Boolean, darkMax: Float, lightMin: Float): 
     return target
 }
 
+// The light Iris poster uses a deeper violet with near-black type.
+private fun Palette.backdrop(value: Int) =
+    rgb(value).contrasting(dark, .10f, if (look == StudioLook.IRIS) .34f else .60f)
+
 fun Palette.backgroundBrush(alpha: Float = 1f): Brush {
     val colors = listOf(start, if (gradient == GradientMode.SOLID) start else end).map {
-        rgb(it).contrasting(dark, .10f, .60f).copy(alpha = alpha)
+        backdrop(it).copy(alpha = alpha)
     }
     return when (gradient) {
         GradientMode.RADIAL -> Brush.radialGradient(colors)
@@ -127,14 +132,20 @@ fun Palette.backgroundBrush(alpha: Float = 1f): Brush {
 }
 
 internal fun Palette.scheme(expressive: Boolean = false): ColorScheme {
-    val panelColor = rgb(panel).contrasting(dark, .042f, .78f)
+    val iris = expressive && look == StudioLook.IRIS
+    val panelColor = rgb(panel).contrasting(dark, .042f, if (iris) .42f else .78f)
     val fg = rgb(text).contrasting(!dark, .035f, .82f)
-    val primary = rgb(accent).contrasting(!dark, .095f, .51f)
-    val supporting = panelColor.towards(fg, if (dark) .76f else .77f)
-    val control = panelColor.towards(primary, if (expressive) .20f else .16f)
+    val primary = rgb(accent).contrasting(!dark, .095f, if (iris) .40f else .51f)
+    val supporting = panelColor.towards(fg, when {
+        look.iridescent -> .90f
+        dark -> .76f
+        else -> .77f
+    })
     val secondary = rgb(icons).contrasting(!dark, .095f, .51f)
+    val tonal = if (look == StudioLook.BAD_TRIP) secondary else primary
+    val control = panelColor.towards(tonal, if (expressive) .20f else .16f)
     val base = if (dark) darkColors else lightColors
-    return base.copy(
+    val colors = base.copy(
         primary = primary,
         onPrimary = if (primary.luminance() > .179f) Color.Black else Color.White,
         primaryContainer = control,
@@ -146,20 +157,38 @@ internal fun Palette.scheme(expressive: Boolean = false): ColorScheme {
         onTertiary = if (expressive) base.onSecondary else base.onTertiary,
         tertiaryContainer = if (expressive) control else base.tertiaryContainer,
         onTertiaryContainer = if (expressive) fg else base.onTertiaryContainer,
-        background = rgb(start).contrasting(dark, .10f, .60f),
+        background = backdrop(start),
         onBackground = fg,
         surface = panelColor,
         onSurface = fg,
-        surfaceVariant = panelColor.towards(primary, if (expressive) .14f else .085f),
+        surfaceVariant = panelColor.towards(tonal, if (expressive) .14f else .085f),
         onSurfaceVariant = supporting,
         surfaceContainerLowest = panelColor,
         surfaceContainerLow = panelColor.towards(primary, .04f),
-        surfaceContainer = panelColor.towards(primary, .07f),
+        surfaceContainer = panelColor.towards(tonal, .07f),
         surfaceContainerHigh = panelColor.towards(primary, if (expressive) .135f else .10f),
         surfaceContainerHighest = control,
         surfaceTint = Color.Transparent,
         outline = panelColor.towards(fg, if (expressive) .48f else .32f),
         outlineVariant = fg.copy(alpha = .16f)
+    )
+    if (!iris) return colors
+
+    // Flat, tonal groups on the night canvas, paper-white chips on the poster.
+    val paper = if (dark) panelColor.towards(primary, .155f) else panelColor.towards(Color.White, .88f)
+    val selected = if (dark) panelColor.towards(primary, .24f) else panelColor.towards(Color.White, .58f)
+    return colors.copy(
+        onPrimary = if (dark) Color(0xff280634) else Color.White,
+        primaryContainer = paper,
+        onSecondary = if (dark) Color(0xff260431) else Color.White,
+        secondaryContainer = selected,
+        tertiary = primary, onTertiary = colors.onPrimary,
+        tertiaryContainer = selected, onTertiaryContainer = fg,
+        surfaceContainer = panelColor,
+        surfaceVariant = if (dark) panelColor.towards(Color.Black, .33f) else panelColor.towards(primary, .14f),
+        surfaceContainerLow = panelColor.towards(secondary, .045f),
+        surfaceContainerHigh = if (dark) panelColor.towards(secondary, .10f) else panelColor.towards(Color.White, .36f),
+        surfaceContainerHighest = paper
     )
 }
 
@@ -201,6 +230,7 @@ internal class GlassPanes(val owner: android.view.View? = null) {
         private set
     var onBoundsChanged: (() -> Unit)? = null
     @Volatile var particles: ParticlePhysics? = null
+    val tripPhase = mutableFloatStateOf(0f)
     @Volatile var gravity = ScreenGravity.Upright
     @Volatile var scrollDp = 0f
     var onPoseChanged: (() -> Unit)? = null
@@ -358,7 +388,8 @@ internal fun Modifier.studioGlass(bar: Boolean = false, dockRadius: Float? = nul
     val pivot = if (tilt && a.liquidGlass) remember { CardPivot() } else null
     val fixed = if (a.panelEffects && LocalView.current === scene.owner)
         then(GlassElement(scene, LocalDensity.current.density, fixed = dockRadius, pivot = pivot)) else this
-    val motion = if (tilt) fixed.panelMotion(scene).then(if (pivot != null) InnerCard(pivot) else Modifier) else fixed
+    val positioned = if (tilt) fixed.panelMotion(scene).then(if (pivot != null) InnerCard(pivot) else Modifier) else fixed
+    val motion = positioned.tripRim(LocalTripPhase.current, a, bar, dockRadius != null)
     if (!a.liquidGlass) return motion
     val accent = MaterialTheme.colorScheme.primary
     val sheen = remember(a.glassHighlights, accent) {
@@ -385,10 +416,14 @@ val studioPanelColor: Color
 val studioPanelBorder: BorderStroke?
     @Composable get() {
         val a = LocalAppearance.current
-        if (!a.borders) return null
+        if (!a.borders || LocalTripPhase.current != null) return null
         val edge = MaterialTheme.colorScheme.outlineVariant
         val accent = MaterialTheme.colorScheme.primary
-        return if (a.liquidGlass) remember(accent) {
+        return if (a.iridescentGlass) remember(accent) {
+            BorderStroke(1.dp, Brush.linearGradient(
+                0f to accent.copy(.62f), .36f to accent.copy(.17f),
+                .66f to accent.copy(.12f), 1f to accent.copy(.56f)))
+        } else if (a.liquidGlass) remember(accent) {
             BorderStroke(Dp.Hairline, Brush.linearGradient(
                 0f to accent.copy(.32f), .38f to accent.copy(.085f),
                 .65f to accent.copy(.05f), 1f to accent.copy(.27f)))
@@ -436,14 +471,20 @@ fun StudioTheme(appearance: Appearance, content: @Composable () -> Unit) {
         )
     }
     val system = LocalDensity.current
-    val density = remember(system, appearance.textScale) {
-        Density(system.density, system.fontScale * appearance.textScale / 100f)
+    val density = remember(system, appearance.typeScale) {
+        Density(system.density, system.fontScale * appearance.typeScale)
     }
     val owner = LocalView.current
+    val panes = remember(owner) { GlassPanes(owner) }
+    val trip = if (appearance.badTrip && appearance.visuals.enabled) {
+        if (appearance.animations && android.animation.ValueAnimator.areAnimatorsEnabled())
+            panes.tripPhase else remember { mutableFloatStateOf(0f) }
+    } else null
     CompositionLocalProvider(
         LocalAppearance provides appearance,
+        LocalTripPhase provides trip,
         LocalLensProgram provides rememberLensProgram(appearance.liquidGlass),
-        LocalGlassPanes provides remember(owner) { GlassPanes(owner) },
+        LocalGlassPanes provides panes,
         LocalNumericFont provides if (appearance.font == StudioFont.SYSTEM) FontFamily.Monospace else font,
         LocalDensity provides density,
         LocalContentColor provides colors.onSurface

@@ -119,6 +119,7 @@ internal class ClipNotes(
                     put("start", take.start)
                     take.end?.let { put("end", it) }
                     if (take.removeInside) put("remove_inside", true)
+                    take.stems?.let { put("stems", it.json()) }
                     put("bypass", take.bypass)
                     put("tail", take.keepTail)
                     put("values", JSONArray().also { a -> take.values.forEach { a.put(it) } })
@@ -140,7 +141,8 @@ internal class ClipNotes(
                 val b = if (obj.has("end")) obj.getLong("end") else null
                 val inside = obj.optBoolean("remove_inside")
                 TrimSelection(frames, a, b ?: frames, inside)
-                EditPoint(params, a, b, obj.optBoolean("bypass", false), obj.optBoolean("tail", true), inside)
+                EditPoint(params, a, b, obj.optBoolean("bypass", false), obj.optBoolean("tail", true), inside,
+                    StemMix.read(obj.optJSONObject("stems"), frames))
             }.getOrNull()
             return ClipNotes(cues, alternate, alternate != null && root.optBoolean("second", false))
         }

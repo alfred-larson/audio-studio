@@ -135,7 +135,7 @@ internal fun LibraryPlayback(vm: StudioViewModel, listen: () -> Unit, edit: () -
                         StudioIcon(Glyph.Tune, appText(R.string.ui_open_editor), Modifier.size(21.dp))
                     }
                 }
-                StudioActionButton(enabled = enabled || vm.loading, onClick = vm::togglePlay, playing = vm.shouldPlay) {
+                PlaybackButton(vm, enabled || vm.loading, vm::togglePlay, Modifier.size(44.dp), 44.dp) {
                     StudioIcon(if (vm.shouldPlay) Glyph.Pause else Glyph.PlayArrow,
                         if (vm.shouldPlay) appText(R.string.ui_pause) else appText(R.string.ui_cue_sheet_play), Modifier.size(24.dp))
                 }

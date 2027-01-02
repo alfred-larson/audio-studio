@@ -498,6 +498,7 @@ private class BackgroundRenderer(
     private var transfer = C.COLOR_TRANSFER_SDR
     private val input = FloatArray(7)
     private val audio = FloatArray(input.size)
+    private val motion = LiquidMotion()
     private val programs = object : LruCache<String, Program>(3) {
         override fun entryRemoved(evicted: Boolean, key: String, oldValue: Program, newValue: Program?) {
             runCatching { oldValue.gl.delete() }
@@ -656,6 +657,13 @@ private class BackgroundRenderer(
                     audio[i] += (target - audio[i]) * blend
                 }
                 time += dt * (options.speed * .01f) * (.78f + .24f * audio[1] + .17f * audio[3])
+                if (options.enabled && (options.style == VisualStyle.PRISM || options.style == VisualStyle.ONYX ||
+                        current.style == VisualStyle.PRISM || current.style == VisualStyle.ONYX)) {
+                    motion.advance(dt, options.speed * .01f, audio)
+                }
+                if (a.badTrip && options.enabled && a.animations) {
+                    panes.tripPhase.floatValue = tripPhase(time, audio[1], audio[6])
+                }
                 pulseAge = ((now - pulseAt) * 1e-9f).coerceIn(0f, 2f)
                 if (options.enabled && (options.simulated || current.simulated || incoming?.simulated == true)) {
                     if (options.simulated && !fluidUnavailable && options.version !in fluids) {
@@ -965,7 +973,8 @@ private class BackgroundRenderer(
             }
         }
         fluid?.bind()
-        program.draw(width, height, time, options.style.presets[options.preset], audio, a, pulseAge, pulseStrength, fluid?.fraction ?: 0f)
+        program.draw(width, height, time, options.style.presets[options.preset], audio, motion.values,
+            a, pulseAge, pulseStrength, fluid?.fraction ?: 0f)
     }
 
     fun stop() {
@@ -1007,6 +1016,7 @@ private class BackgroundRenderer(
         private val response = gl.getUniformLocation("uAudio")
         private val stereo = gl.getUniformLocation("uStereo")
         private val beat = gl.getUniformLocation("uBeat")
+        private val flow = gl.getUniformLocation("uFlow")
         private val ripple = gl.getUniformLocation("uRipple")
         private val liquid = gl.getUniformLocation("uLiquid")
         private val previous = gl.getUniformLocation("uPrevious")
@@ -1042,7 +1052,8 @@ private class BackgroundRenderer(
             colors = a
         }
 
-        fun draw(w: Int, h: Int, phase: Double, preset: VisualPreset, sound: FloatArray, a: Appearance, pulseAge: Float, pulseStrength: Float, blend: Float) {
+        fun draw(w: Int, h: Int, phase: Double, preset: VisualPreset, sound: FloatArray, motion: FloatArray,
+                 a: Appearance, pulseAge: Float, pulseStrength: Float, blend: Float) {
             gl.use()
             if (key == "static") {
                 if (colors !== a) {
@@ -1076,11 +1087,14 @@ private class BackgroundRenderer(
             // in these programs share this period (including finish.glsl).
             val clock = when (key) {
                 "warp", "warp610" -> SceneNoise.wrap(seconds, 2 * Math.PI)
+                "prism", "onyx" -> SceneNoise.wrap(seconds, 20 * Math.PI)
+                "bad-trip" -> SceneNoise.wrap(seconds, 12 * Math.PI)
                 "aurora", "aurora610" -> SceneNoise.wrap(seconds, 200 * Math.PI)
                 "nebula" -> SceneNoise.wrap(seconds, 400 * Math.PI)
                 else -> seconds.toFloat()
             }
             glUniform1f(time, clock)
+            if (flow >= 0) glUniform4fv(flow, 1, motion, 0)
             glUniform4f(response, sound[0], sound[1], sound[2], sound[3])
             glUniform2f(stereo, sound[4], sound[5])
             glUniform1f(beat, sound[6])

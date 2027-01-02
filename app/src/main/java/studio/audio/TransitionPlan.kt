@@ -22,16 +22,18 @@ internal class TransitionPlan private constructor(
         private const val LEAD = SAMPLE_RATE * 155 / 1000
         private const val MIN_LENGTH = SAMPLE_RATE
         fun create(
-            current: EngineConfig, nextFrames: Long, mode: TrackTransition, seconds: Int
+            current: EngineConfig, nextFrames: Long, mode: TrackTransition, seconds: Int,
+            nextParams: DoubleArray = current.params
         ): TransitionPlan? {
             if (mode == TrackTransition.NORMAL || current.loop || current.growing || current.start != 0L ||
                 current.cutFrames != 0L || current.end < 1 || nextFrames < 1) return null
             // Long tails need their real end, which the input cursor cannot
             // report. The regular playlist path preserves those in full.
             if (mode == TrackTransition.GAPLESS && current.tailFrames > 0) return null
-            val next = current.copy(start = 0, end = nextFrames)
+            // The next file cannot borrow a previous song's mapped stems.
+            val next = current.copy(start = 0, end = nextFrames, params = nextParams, stems = null)
             val a = current.params.outputFrames(current.end)
-            val b = current.params.outputFrames(nextFrames)
+            val b = next.params.outputFrames(nextFrames)
             if (minOf(a, b) < MIN_LENGTH) return null
             val overlap = if (mode == TrackTransition.CROSSFADE) {
                 minOf(seconds.coerceIn(1, 10) * SAMPLE_RATE.toLong(), a / 2, b / 2).toInt()

@@ -73,8 +73,15 @@ fun Waveform(vm: StudioViewModel, modifier: Modifier = Modifier, onOpen: () -> U
 @Composable
 private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
+    val appearance = LocalAppearance.current
+    val trip = LocalTripPhase.current
     val foreground = colors.primary
-    val background = colors.surfaceVariant.copy(alpha = .64f)
+    val background = when {
+        appearance.badTrip -> colors.surface.copy(alpha = .60f)
+        appearance.iris -> colors.surfaceVariant
+        appearance.iridescentGlass -> colors.surfaceVariant.copy(alpha = .45f)
+        else -> colors.surfaceVariant.copy(alpha = .64f)
+    }
     val muted = colors.onSurfaceVariant
 
     val position = remember { mutableLongStateOf(vm.selection.display(vm.cursor)) }
@@ -100,7 +107,7 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
 
     val values = audio.waveform
     val total = audio.frames
-    val reverse = !vm.bypass && vm.params[Param.REVERSE] > .5
+    val reverse = vm.reversed
     val mirror = if (reverse) vm.selection else null
     val haptics = rememberPixelHaptics()
     val cueColors = cuePalette()
@@ -248,6 +255,7 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                 val height = size.height
                 val center = height * 0.5f
                 val scale = height * 0.36f
+                val gradient = trip?.let { TripGradient(width * 1.18f, appearance.dark) }
                 val peaksPath = Path()
                 val rmsPath = Path()
                 val count = values.size / 3
@@ -353,16 +361,25 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
                             drawPath(beatLines.second, foreground.copy(.17f), style = tickStroke)
                         }
                         drawPath(peaksPath, foreground.copy(alpha = 0.09f), style = stroke)
+                        val ribbon = gradient?.at(trip.floatValue - dx / (width * 1.18f).coerceAtLeast(1f))
 
                         fun audible(from: Float, to: Float) {
                             if (to <= from || to <= dx || from >= dx + width) return
-                            clipRect(left = from, right = to) {
+                            if (ribbon != null) clipRect(left = from, right = to) {
+                                drawPath(peaksPath, ribbon, alpha = .46f, style = stroke)
+                                drawPath(rmsPath, ribbon, alpha = .70f, style = stroke)
+                            } else clipRect(left = from, right = to) {
                                 drawPath(peaksPath, foreground.copy(alpha = 0.32f), style = stroke)
                                 drawPath(rmsPath, foreground.copy(alpha = 0.52f), style = stroke)
                             }
                             if (cursor > from) clipRect(left = from, right = minOf(cursor, to)) {
-                                drawPath(peaksPath, foreground.copy(alpha = 0.65f), style = stroke)
-                                drawPath(rmsPath, foreground, style = stroke)
+                                if (ribbon != null) {
+                                    drawPath(peaksPath, ribbon, style = stroke)
+                                    drawPath(rmsPath, colors.onSurface.copy(.38f), style = stroke)
+                                } else {
+                                    drawPath(peaksPath, foreground.copy(alpha = 0.65f), style = stroke)
+                                    drawPath(rmsPath, foreground, style = stroke)
+                                }
                             }
                         }
                         if (region.inside) {
@@ -394,6 +411,8 @@ private fun TrackWaveform(vm: StudioViewModel, audio: AudioSource, modifier: Mod
 @Composable
 fun LevelMeter(vm: StudioViewModel) {
     val colors = MaterialTheme.colorScheme
+    val trip = LocalTripPhase.current
+    val dark = LocalAppearance.current.dark
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var visible by remember { mutableStateOf(false) }
 
@@ -464,7 +483,7 @@ fun LevelMeter(vm: StudioViewModel) {
 
             drawRoundRect(color = colors.outlineVariant, cornerRadius = CornerRadius(height / 2))
             drawRoundRect(
-                color = colors.primary.copy(alpha = 0.84f),
+                color = trip?.let { tripColor(it.floatValue + .4f, dark) } ?: colors.primary.copy(alpha = 0.84f),
                 size = Size(width * level, height),
                 cornerRadius = CornerRadius(height / 2)
             )

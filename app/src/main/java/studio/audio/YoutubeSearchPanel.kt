@@ -176,7 +176,11 @@ internal fun ColumnScope.SearchPanel(
         LibraryQuery(query.text, ::edit, placeholder, filters = {
             stopPreview()
             options = true
-        }, focusOnOpen = query.text.isBlank() && download == null && !options, maxLength = 8193,
+        }, focusOnOpen = query.text.isBlank() && download == null && !options && !vm.recognition.visible,
+            maxLength = 8193, recognize = {
+                stopPreview()
+                vm.recognition.open()
+            },
             submit = if (network.remoteEnabled && !busy) ::search else null)
         Spacer(Modifier.height(8.dp))
     }

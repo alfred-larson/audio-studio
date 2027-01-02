@@ -7,14 +7,17 @@
 #include <sys/stat.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 #include <complex>
 
 #include "Dsp.hpp"
+#include "StemEngine.hpp"
 #include "BeatGrid.hpp"
 #include "PlaybackTempo.hpp"
 #include "Loudness.hpp"
 #include "Spectrum.hpp"
+#include "Recognition.hpp"
 #include "AudioOutput.hpp"
 
 using namespace studio;
@@ -27,12 +30,47 @@ struct RenderMeter {
     std::array<float, block * 2> buffer;
 };
 
+// Owned by one playback, analysis or export session. Keep PCM on disk
+// and map it read-only. An active mapping stays valid if the cache is unlinked.
+struct StemMaps {
+    std::string folder;
+    size_t bytes = 0;
+    StemEngine::Sources sources{};
+
+    bool load(const std::string& path, size_t length) {
+        folder = path;
+        bytes = length;
+        for (int i = 0; i < StemEngine::Count; ++i) {
+            const std::string file = folder + "/" + std::to_string(i) + ".f32";
+            const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (fd < 0) return false;
+            struct stat info{};
+            const bool valid = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+                info.st_size == static_cast<off_t>(bytes);
+            void* data = valid ? mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+            close(fd);
+            if (data == MAP_FAILED) return false;
+            madvise(data, bytes, MADV_SEQUENTIAL);
+            sources[i] = static_cast<const float*>(data);
+        }
+        return true;
+    }
+    ~StemMaps() {
+        for (const float* source : sources) if (source) munmap(const_cast<float*>(source), bytes);
+    }
+};
+
 struct Session {
     int file = -1;
     void* mapping = MAP_FAILED;
     size_t length = 0;
     int64_t frames = 0;
+    std::unique_ptr<StemMaps> stems;
     std::unique_ptr<Engine> engine;
+    void seek(int64_t at) {
+        if (stems) static_cast<StemEngine&>(*engine).seekAll(at);
+        else engine->seek(at);
+    }
     std::unique_ptr<AudioOutput> output;
     std::unique_ptr<Session> previous;
     std::unique_ptr<RenderMeter> meter;
@@ -128,7 +166,11 @@ Java_studio_audio_NativeAudio_configure(
     jboolean immediate,
     jboolean growing,
     jlong cutAt,
-    jlong cutFrames
+    jlong cutFrames,
+    jstring stemPath,
+    jdoubleArray laneValues,
+    jlongArray laneWindows,
+    jint audible
 ) {
     auto* s = session(handle);
     if (!s) return;
@@ -157,8 +199,69 @@ Java_studio_audio_NativeAudio_configure(
         fail(env, "Не удалось прочитать новую часть аудио");
         return;
     }
-    const auto edit = s->engine->configure(params, start, end, loop, tail, immediate, growing, cutAt, cutFrames,
-        s->output ? s->output->position() : -1, s->output && s->output->queuedLoop());
+    LiveTrim edit;
+    const auto heard = s->output ? s->output->position() : -1;
+    const auto queued = s->output && s->output->queuedLoop();
+    try {
+        bool replaced = false;
+        if (stemPath) {
+            constexpr int N = StemEngine::Count;
+            if (growing || !laneValues || !laneWindows ||
+                env->GetArrayLength(laneValues) != N * PARAM_COUNT ||
+                env->GetArrayLength(laneWindows) != N * 3) {
+                fail(env, "Invalid stem layout");
+                return;
+            }
+            StemEngine::Settings settings;
+            std::array<jlong, N*3> ranges;
+            env->GetLongArrayRegion(laneWindows, 0, N*3, ranges.data());
+            StemEngine::Windows windows;
+            std::copy(ranges.begin(), ranges.end(), windows.begin());
+            for (int i = 0; i < N; ++i) {
+                env->GetDoubleArrayRegion(laneValues, i*PARAM_COUNT, PARAM_COUNT, settings[i].data());
+                if (windows[i*3] < 0 || windows[i*3+1] < windows[i*3] ||
+                    windows[i*3+1] > s->frames ||
+                    !std::all_of(settings[i].begin(), settings[i].end(), [](double x){ return std::isfinite(x); })) {
+                    fail(env, "Invalid stem parameters");
+                    return;
+                }
+            }
+            const char* raw = env->GetStringUTFChars(stemPath, nullptr);
+            if (!raw) return;
+            const bool reuse = s->stems && s->stems->folder == raw;
+            std::string path;
+            if (!reuse) path = raw;
+            env->ReleaseStringUTFChars(stemPath, raw);
+            if (!reuse) {
+                auto files = std::make_unique<StemMaps>();
+                if (!files->load(path, s->length)) {
+                    fail(env, "Stem PCM unavailable");
+                    return;
+                }
+                auto next = std::make_unique<StemEngine>(files->sources, s->frames);
+                s->engine = std::move(next);
+                s->stems = std::move(files);
+                replaced = true;
+            }
+            edit = static_cast<StemEngine&>(*s->engine).setMix(params, settings, windows,
+                audible, start, end, loop, tail, immediate || replaced, cutAt, cutFrames, heard, queued);
+        } else {
+            if (s->stems) {
+                s->engine = std::make_unique<Engine>(static_cast<const float*>(s->mapping), s->frames);
+                s->stems.reset();
+                replaced = true;
+            }
+            edit = s->engine->configure(params, start, end, loop, tail, immediate || replaced,
+                growing, cutAt, cutFrames, heard, queued);
+        }
+        if (replaced && heard >= 0) {
+            edit = {0, std::clamp<int64_t>(heard, start, end - 1)};
+            s->seek(edit.seek);
+        }
+    } catch (...) {
+        fail(env, "Could not prepare audio for mixing");
+        return;
+    }
     if (s->output) {
         s->output->applyEdit(edit);
         if (edit.seek >= 0) s->previous.reset();
@@ -172,7 +275,7 @@ Java_studio_audio_NativeAudio_seek(JNIEnv*, jobject, jlong handle, jlong positio
 
     if (s) {
 
-        s->engine->seek(position);
+        s->seek(position);
 
         if (s->output) {
             s->output->seek(static_cast<int64_t>(s->engine->position));
@@ -541,6 +644,26 @@ Java_studio_audio_NativeAudio_previewPcm(
     if (!data || offset < 0 || (offset & 1) || length <= 0 || channels < 1 || channels > 8 ||
         static_cast<jlong>(offset) + length > env->GetDirectBufferCapacity(buffer)) return;
     visualTap.pushPreview(data + offset / 2, length / (2 * channels), channels, rate);
+}
+
+extern "C"
+JNIEXPORT jintArray JNICALL
+Java_studio_audio_NativeAudio_musicPeaks(JNIEnv* env, jobject, jshortArray samples) {
+    if (!samples) return nullptr;
+    const int size = env->GetArrayLength(samples);
+    if (size < 16000 || size > recognition::MaxSamples) return nullptr;
+    try {
+        std::vector<int16_t> input(size);
+        env->GetShortArrayRegion(samples, 0, size, input.data());
+        if (env->ExceptionCheck()) return nullptr;
+        auto values = recognition::peaks(input.data(), size);
+        const auto length = static_cast<jsize>(values.size());
+        auto result = env->NewIntArray(length);
+        if (result && length) env->SetIntArrayRegion(result, 0, length, values.data());
+        return result;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
 }
 
 extern "C"

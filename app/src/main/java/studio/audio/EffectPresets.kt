@@ -30,34 +30,35 @@ internal fun PresetsPanel(vm: StudioViewModel) {
     val current = if (vm.bypass) null else presets.entries.firstOrNull { it.value.contentEquals(vm.params) }?.key
 
     StudioCard {
+        val a = LocalAppearance.current
         SectionTitle(appText(R.string.ui_presets), appText(R.string.ui_quick_effect_settings))
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(if (a.iris) 6.dp else 14.dp))
         ChoiceRow(choices = presets.keys.toList(), selected = current, scrollable = true, onSelect = vm::preset)
-        val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp /
-            androidx.compose.ui.platform.LocalDensity.current.fontScale < 370
+        val compact = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.width.value /
+            androidx.compose.ui.platform.LocalDensity.current.fontScale < if (a.iris) 300 else 370
         val save = appText(R.string.ui_save)
         val mine = appText(if (compact) R.string.ui_mine else R.string.ui_my_presets)
         val extra = if (compact && save.length > mine.length + 2) .22f else 0f
-        val a = LocalAppearance.current
         val group = a.expressive
         val support = if (group && a.buttonStyle == ButtonStyle.FILLED) ButtonStyle.TONAL else a.buttonStyle
-        val height = if (group) Modifier.heightIn(min = 48.dp) else Modifier
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+        val height = if (group && !a.iris) Modifier.heightIn(min = 48.dp) else Modifier
+        val labelSize = if (a.iris) 14.sp else 13.sp
+        Row(Modifier.fillMaxWidth().padding(top = if (a.iris) 0.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(if (group) ButtonGroupDefaults.ConnectedSpaceBetween else 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             StudioButton(onClick = { creating = true }, enabled = library.ready,
                 join = ButtonJoin.START, modifier = Modifier.weight(1f + extra).then(height), contentPadding = PaddingValues(4.dp)) {
-                FittedLabel(save)
+                FittedLabel(save, maximum = labelSize)
             }
             StudioButton(onClick = { browsing = true }, enabled = library.ready,
                 style = support, join = ButtonJoin.MIDDLE,
                 modifier = Modifier.weight(1f - extra).then(height), contentPadding = PaddingValues(4.dp)) {
-                FittedLabel(mine)
+                FittedLabel(mine, maximum = labelSize)
             }
-            if (group) StudioActionButton(onClick = vm::reset, modifier = Modifier.size(48.dp),
+            if (group) StudioActionButton(onClick = vm::reset, modifier = Modifier.size(if (a.iris) 40.dp else 48.dp),
                 join = ButtonJoin.END, style = support) {
                 StudioIcon(Glyph.RestartAlt, appText(R.string.ui_reset_effects))
-            } else IconButton(onClick = vm::reset) {
+            } else StudioToolButton(onClick = vm::reset) {
                 StudioIcon(Glyph.RestartAlt, appText(R.string.ui_reset_effects))
             }
         }

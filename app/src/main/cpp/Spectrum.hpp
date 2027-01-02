@@ -81,7 +81,7 @@ class StereoFFT {
 
 public:
 
-    enum class Window { Blackman, PeriodicHann };
+    enum class Window { Blackman, PeriodicHann, InteriorHann };
 
     StereoFFT(Window kind = Window::Blackman) {
 
@@ -93,9 +93,14 @@ public:
 
             const float phase = 2.0f * PI_F * i / (N - 1);
 
-            window[i] = kind == Window::PeriodicHann
-                ? 0.5f - 0.5f * std::cos(2.0f * PI_F * i / N)
-                : 0.42f - 0.5f * std::cos(phase) + 0.08f * std::cos(phase * 2.0f);
+            if (kind == Window::InteriorHann) {
+                const double weight = std::sin(3.141592653589793 * (i + 1) / (N + 1));
+                window[i] = static_cast<float>(weight * weight);
+            } else {
+                window[i] = kind == Window::PeriodicHann
+                    ? 0.5f - 0.5f * std::cos(2.0f * PI_F * i / N)
+                    : 0.42f - 0.5f * std::cos(phase) + 0.08f * std::cos(phase * 2.0f);
+            }
 
             windowSum += window[i];
 
@@ -131,6 +136,20 @@ public:
             );
         }
 
+        runTransform();
+    }
+
+    // A separate FFT instance for short, mono song identification windows.
+    void monoPower(const int16_t* end, int available, float* bins) {
+        const int start = std::max(0, N - available);
+        for (int i = 0; i < start; ++i) data[reverse[i]] = {};
+        for (int i = start; i < N; ++i) data[reverse[i]] = {end[i - N] * window[i], 0.f};
+        runTransform();
+        for (int i = 0; i <= N / 2; ++i) bins[i] = std::norm(data[i]);
+    }
+
+private:
+    void runTransform() {
         for (int size = 2; size <= N; size <<= 1) {
 
             const int half = size / 2;
@@ -151,6 +170,7 @@ public:
 
     }
 
+public:
     // Both channels are packed into one FFT. Do not mix to mono: the two
     // channels can be out of phase after stereo widening or 8D processing.
     float stereoPower(int k) const {

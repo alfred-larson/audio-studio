@@ -27,7 +27,12 @@ vec3 toPQ(vec3 srgb) {
 vec3 grade(vec3 source, vec2 uv) {
     float peak = max(source.r, max(source.g, source.b));
     float value = .56 * peak + dot(source, vec3(.12, .23, .09));
-    float phase = dot(source, vec3(.66, -.28, -.38)) + .26 * (uv.x - uv.y) + .09 * uAudio.y;
+    float phase = dot(source, vec3(.66, -.28, -.38)) + .26 * (uv.x - uv.y);
+#ifdef FLOW_SURFACE
+    phase += .09 * uFlow.w;
+#else
+    phase += .09 * uAudio.y;
+#endif
     vec3 tint = mix(uTints[2], uTints[0], smoothstep(-.5, .5, phase));
     tint = mix(tint, uTints[1], smoothstep(.16, .95, value + .32 * phase));
     vec3 themed = mix(tint, vec3(1.), .74 * smoothstep(.76, 1.23, value)) * value;
@@ -45,7 +50,7 @@ void main() {
     mainImage(outColor, gl_FragCoord.xy);
 #else
     vec2 uv = gl_FragCoord.xy / iResolution - .5;
-#ifndef FULL_SURFACE_METAL
+#if !defined(FULL_SURFACE_METAL) && !defined(FLOW_SURFACE)
     uv.x -= .084 * uStereo.x;
     uv.x *= 1. - .082 * uStereo.y;
     uv *= 1. - .055 * uAudio.x - .115 * uBeat;
@@ -54,8 +59,13 @@ void main() {
     vec4 result;
     mainImage(result, (uv + .5) * iResolution);
     vec3 color = grade(max(vec3(0.), result.rgb), uv);
+#ifdef FLOW_SURFACE
+    color *= .85 + .14 * uFlow.w;
+    color += color * color * (.07 * uFlow.w);
+#else
     color *= .85 + .26 * uAudio.w + .13 * uBeat;
     color += color * color * (.13 * uAudio.z);
+#endif
     color *= 1. - .48 * dot(uv, uv);
     color = min(color, .78) + .3 * (1. - exp(-max(color - .78, 0.) * 3.33));
     // Color banding fix from Paper Shaders' shader-utils.ts.

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -154,11 +155,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         if (!isChangingConfigurations) {
+            vm.recognition.hideMicrophone()
             vm.discoveryTasks.leave()
             vm.uiVisible = false
             vm.cancelYoutubeSearch()
             vm.cancelOnlineDownload()
-            vm.playbackService?.stopIfIdle()
         }
         vm.flushAppearance()
         vm.saveSession()
@@ -252,6 +253,7 @@ fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
     var listening by rememberSaveable { mutableStateOf(false) }
     var libraryVisible by rememberSaveable { mutableStateOf(false) }
     var onlineSearch by rememberSaveable { mutableStateOf(false) }
+    var recognitionSearch by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(vm.offline.reveal) {
         if (vm.offline.reveal) {
             onlineSearch = false
@@ -292,6 +294,7 @@ fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
         LibrarySheet(
             vm = vm,
             startOnline = onlineSearch,
+            recognitionSearch = recognitionSearch,
             youtubeList = youtubeList,
             libraryList = libraryList,
             openTrack = { track ->
@@ -337,6 +340,21 @@ fun StudioScreen(vm: StudioViewModel, exit: () -> Unit) {
             },
             save = ::saveAudio
         )
+    }
+
+    if (vm.recognition.visible) RecognitionSheet(vm) { song ->
+        vm.recognition.close()
+        vm.leaveSources()
+        vm.cancelYoutubeSearch()
+        vm.clearOnlineDownloadError()
+        vm.catalog.clear()
+        vm.catalog.edit(song.query)
+        if (vm.catalog.network.remoteEnabled && vm.onlineDownload == null && vm.catalog.submit())
+            vm.searchYoutube()
+        youtubeList.requestScrollToItem(0)
+        recognitionSearch++
+        onlineSearch = true
+        libraryVisible = true
     }
 
     Projects(vm) { item ->
@@ -518,6 +536,9 @@ private fun StudioEditor(
                         else PlayerCard(vm, open, listen, { showLibrary(false) },
                             if ("export" in order) ({ goTo("export") }) else null)
                     }
+                    "stems" -> item(key = id) {
+                        vm.source?.let { StemPanel(vm, it, if ("main" in order) ({ goTo("main") }) else null) }
+                    }
                     "crop" -> item(key = id) { CropPanel(vm) }
                     "presets" -> item(key = id) { PresetsPanel(vm) }
                     "main" -> item(key = id) { MainEffects(vm, ::speedOptions) }
@@ -590,7 +611,8 @@ private fun StudioBottomBar(vm: StudioViewModel, open: () -> Unit, library: () -
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Box(Modifier.fillMaxWidth().navigationBarsPadding().height(72.dp).padding(horizontal = 16.dp),
+            Box(Modifier.fillMaxWidth().navigationBarsPadding()
+                .height(if (LocalAppearance.current.iris) 60.dp else 72.dp).padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center) {
                 PlayerButtons(vm, LayoutZone.DOCK, open, library, listen)
             }
@@ -609,8 +631,11 @@ private fun StudioHeader(
     onOnline: () -> Unit
 ) {
     val haptics = rememberPixelHaptics()
-    val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 363
-    val branded = !customization && !compact && LocalAppearance.current.font == StudioFont.ONEST
+    val appearance = LocalAppearance.current
+    val usable = LocalWindowInfo.current.containerDpSize.width.value / LocalDensity.current.fontScale
+    val compact = usable < if (appearance.iris) 308 else 363
+    val poster = !customization && appearance.iris && appearance.font == StudioFont.MANROPE
+    val branded = !customization && !compact && !appearance.iris && appearance.font == StudioFont.ONEST
     Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.windowInsetsPadding(
             WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
@@ -618,12 +643,12 @@ private fun StudioHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 62.dp)
+                    .heightIn(min = if (appearance.iris) 56.dp else 62.dp)
                     .padding(start = if (customization) 6.dp else 16.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (customization) {
-                    IconButton(onClick = onCustomize) { StudioIcon(Glyph.Back, appText(R.string.ui_back)) }
+                    StudioToolButton(onClick = onCustomize) { StudioIcon(Glyph.Back, appText(R.string.ui_back)) }
                 }
                 val canNavigate = !customization && (!home || vm.source != null)
                 val action = if (customization) Modifier else Modifier
@@ -645,12 +670,25 @@ private fun StudioHeader(
                     }
                     val header = LocalTextStyle.current
                     FittedLabel(
-                        text = if (customization) appText(R.string.ui_appearance) else "Audio Studio",
-                        maximum = if (branded) 17.sp else if (compact) 18.sp else 20.sp,
+                        text = when {
+                            customization -> appText(R.string.ui_appearance)
+                            poster -> "AUDIO STUDIO"
+                            else -> "Audio Studio"
+                        },
+                        maximum = when {
+                            poster -> 27.sp
+                            branded -> 17.sp
+                            compact -> 18.sp
+                            appearance.iris -> 22.sp
+                            else -> 20.sp
+                        },
                         minimum = 12.sp,
-                        style = header.copy(fontFamily = if (branded) StudioFont.UNBOUNDED.family else header.fontFamily,
+                        style = if (poster) header.copy(fontFamily = StudioFont.OSWALD.family,
+                            fontWeight = FontWeight.Bold, letterSpacing = (-.95).sp, lineHeight = 31.sp,
+                            textGeometricTransform = androidx.compose.ui.text.style.TextGeometricTransform(skewX = -.16f))
+                        else header.copy(fontFamily = if (branded) StudioFont.UNBOUNDED.family else header.fontFamily,
                             fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.weight(1f, fill = false).padding(end = if (poster) 5.dp else 0.dp)
                     )
                     if (canNavigate && home) {
                         Spacer(Modifier.width(4.dp))
@@ -660,22 +698,22 @@ private fun StudioHeader(
                 }
 
                 if (customization) {
-                    IconButton(onClick = { vm.arranging = LayoutZone.EDITOR }) {
+                    StudioToolButton(onClick = { vm.arranging = LayoutZone.EDITOR }) {
                         StudioIcon(Glyph.Drag, appText(R.string.ui_customize_layout))
                     }
-                    IconButton(onClick = vm::toggleTheme) {
+                    StudioToolButton(onClick = vm::toggleTheme) {
                         StudioIcon(if (vm.dark) Glyph.LightMode else Glyph.DarkMode, appText(R.string.ui_switch_theme))
                     }
                 } else for (actionId in vm.layout.visible(LayoutZone.TOP)) key(actionId) {
                     when (actionId) {
-                        "theme" -> IconButton(onClick = vm::toggleTheme) {
+                        "theme" -> StudioToolButton(onClick = vm::toggleTheme) {
                             StudioIcon(if (vm.dark) Glyph.LightMode else Glyph.DarkMode,
                                 appText(R.string.ui_switch_theme), Modifier.size(23.dp))
                         }
-                        "palette" -> IconButton(onClick = { haptics.click(); onCustomize() }) {
+                        "palette" -> StudioToolButton(onClick = { haptics.click(); onCustomize() }) {
                             StudioIcon(Glyph.Palette, appText(R.string.ui_appearance))
                         }
-                        "search" -> IconButton(onClick = { haptics.click(); onOnline() }) {
+                        "search" -> StudioToolButton(onClick = { haptics.click(); onOnline() }) {
                             StudioIcon(Glyph.Search, appText(R.string.ui_search_music), Modifier.size(25.dp))
                         }
                     }
@@ -734,11 +772,29 @@ internal fun StreamProgress(vm: StudioViewModel) {
 private fun PlayerCard(
     vm: StudioViewModel, open: () -> Unit, listen: () -> Unit, library: () -> Unit, export: (() -> Unit)?
 ) {
-    val narrow = LocalConfiguration.current.screenWidthDp < 360
-    val landscape = LocalConfiguration.current.screenHeightDp < 510
+    val window = LocalWindowInfo.current.containerDpSize
+    val narrow = window.width < 360.dp
+    val landscape = window.height < 510.dp
     val parts = remember(vm.layout) { vm.layout.player() }
+    val wide = LocalEditorPlay.current != null && useWidePlayer(window, parts)
     StudioCard {
-        for ((index, id) in parts.withIndex()) key(id) {
+        if (wide) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    PlayerTitle(vm, listen, export, narrow, landscape)
+                    Spacer(Modifier.height(10.dp))
+                    PlayerButtons(vm, LayoutZone.TRANSPORT, open, library, listen)
+                }
+                Column(Modifier.weight(1.1f)) {
+                    Waveform(vm = vm, onOpen = open, modifier = Modifier.height(92.dp))
+                    Spacer(Modifier.height(5.dp))
+                    PlaybackClock(vm)
+                }
+            }
+        }
+        for (index in (if (wide) 4 else 0) until parts.size) key(parts[index]) {
+            val id = parts[index]
             if (index != 0) {
                 val before = parts[index - 1]
                 val gap = when {
@@ -781,6 +837,7 @@ private fun PlayerTitle(
     ) {
         val artwork = vm.artwork
         val picture = artwork.bitmap
+        val iris = LocalAppearance.current.iris
 
         if (picture != null) {
             Image(
@@ -803,8 +860,8 @@ private fun PlayerTitle(
                 text = artwork.title?.takeIf { it.isNotBlank() }
                     ?: vm.source?.name?.substringBeforeLast(".")
                     ?: "Audio Studio",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = if (iris) 19.sp else 16.sp,
+                fontWeight = if (iris) FontWeight.Bold else FontWeight.SemiBold,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -814,7 +871,7 @@ private fun PlayerTitle(
                 text = artwork.artist?.takeIf { it.isNotBlank() }
                     ?: vm.source?.name
                     ?: appText(R.string.ui_choose_an_audio_file),
-                fontSize = 12.sp,
+                fontSize = if (iris) 13.sp else 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -943,6 +1000,7 @@ fun CropPanel(vm: StudioViewModel) {
 fun MainEffects(vm: StudioViewModel, speedOptions: () -> Unit) {
     StudioCard {
         SectionTitle(appText(R.string.ui_main_effects), icon = Glyph.Tune)
+        if (vm.stemMix != null) StemFocus(vm)
         Spacer(Modifier.height(14.dp))
 
         for (id in vm.layout.effects(vm.source != null)) key(id) {
@@ -1162,6 +1220,7 @@ fun ExportPanel(vm: StudioViewModel, save: (Boolean) -> Unit) {
 
     StudioCard {
         SectionTitle(appText(R.string.ui_export), appText(R.string.ui_audio_is_processed_on_this_device), icon = Glyph.Download)
+        if (vm.stemMix != null) StemExport(vm)
         Spacer(Modifier.height(10.dp))
 
         Selection(
@@ -1342,7 +1401,7 @@ fun ExportPanel(vm: StudioViewModel, save: (Boolean) -> Unit) {
 fun ExportInformation(vm: StudioViewModel) {
     if (vm.source == null) return
 
-    val config = vm.currentConfig()
+    val config = vm.currentConfig(forExport = true)
 
     val duration = config.outputFrames
 

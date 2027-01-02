@@ -39,6 +39,7 @@ class PlaybackService : Service() {
         private const val CHANNEL_ID = "studio_playback_v2"
         private const val NOTIFICATION_ID = 1201
         private const val WAKE_TIMEOUT_MS = 10L * 60L * 1000L
+        private const val PAUSE_GRACE_MS = 10L * 60L * 1000L
     }
 
     private val vm: StudioViewModel
@@ -74,7 +75,25 @@ class PlaybackService : Service() {
         }
     }
 
-    private val stopAfterPause = Runnable { stopIfIdle() }
+    // A pause releases the audio engine and wake lock immediately. After the
+    // grace period drop foreground priority, leaving the controls resumable.
+    private val detachAfterPause = Runnable {
+        if (!closing && foreground && !vm.shouldPlay) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+            foreground = false
+        }
+    }
+
+    // A fast decode can queue PLAY immediately behind BUFFER. Stopping the
+    // service synchronously on a stale BUFFER would also discard that PLAY.
+    private val expireBuffer = Runnable {
+        if (!vm.shouldPlay && !vm.pausedWhileLoading) stopPlayback()
+    }
+
+    private fun cancelIdleTimers() {
+        handler.removeCallbacks(expireBuffer)
+        handler.removeCallbacks(detachAfterPause)
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -197,7 +216,7 @@ class PlaybackService : Service() {
     private fun startPlayback() {
         if (closing) return
 
-        handler.removeCallbacks(stopAfterPause)
+        cancelIdleTimers()
 
         updateMetadata()
 
@@ -259,18 +278,19 @@ class PlaybackService : Service() {
         if (vm.waitingToPlay) {
             awaitingTrack()
         } else if (!foreground && promote(active = vm.playing) && !vm.playing) {
-            // Pause, cancel or a very fast decoder can outrun this service
-            // command. Satisfy the foreground start without reviving autoplay.
+            // Pause or cancellation can outrun the initial service command.
+            // Honour a pending pause without ever restarting autoplay.
+            if (vm.pausedWhileLoading) return playbackPaused(keepLoading = false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
-            handler.removeCallbacks(stopAfterPause)
-            handler.postDelayed(stopAfterPause, 1500L)
+            cancelIdleTimers()
+            handler.postDelayed(expireBuffer, 1500L)
         }
     }
 
     fun awaitingTrack(): Boolean {
         if (closing || !vm.waitingToPlay) return false
-        handler.removeCallbacks(stopAfterPause)
+        cancelIdleTimers()
         handler.removeCallbacks(ticker)
         updateMetadata()
         updateState()
@@ -289,27 +309,17 @@ class PlaybackService : Service() {
         if (wakeLock.isHeld) wakeLock.release()
 
         updateState()
-
         // A playlist transition must keep its foreground service until the next track is ready.
         if (keepLoading && vm.loading) return
-        if (!vm.uiVisible) return stopPlayback()
 
-        if (foreground) {
-            stopForeground(STOP_FOREGROUND_DETACH)
-            foreground = false
-        }
-
+        updateMetadata()
         notifications.notify(NOTIFICATION_ID, buildNotification(false))
 
-        handler.removeCallbacks(stopAfterPause)
-        handler.postDelayed(stopAfterPause, 10L * 60L * 1000L)
+        cancelIdleTimers()
+        if (foreground) handler.postDelayed(detachAfterPause, PAUSE_GRACE_MS)
     }
 
     fun playbackEnded() = playbackPaused()
-
-    fun stopIfIdle() {
-        if (!vm.shouldPlay) stopPlayback()
-    }
 
     fun stopForSourceChange() = stopPlayback()
 
@@ -515,9 +525,6 @@ class PlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         vm.saveSession()
-
-        stopIfIdle()
-
         super.onTaskRemoved(rootIntent)
     }
 

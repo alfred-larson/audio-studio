@@ -1,5 +1,5 @@
 uniform float4 box;       // centre, half extents
-uniform float2 shape;     // radius, dp in pixels
+uniform float3 shape;     // radius, dp in pixels, iridescent button
 uniform float4 optics;    // refraction, dispersion, highlights, press
 
 float3 rounded(float2 p, float2 h, float radius) {
@@ -19,7 +19,7 @@ uniform float4 low;
 uniform float4 high;
 uniform float4 bed;
 uniform float phase;
-uniform float railKind;  // 0 slider, 1 speed, 2 switch
+uniform float railKind;  // 0 slider, 1 speed, 2 switch, -1/-2 Bad Trip dark/light, -3 Bad Trip speed
 
 float4 over(float4 src, float4 dest) {
     return src + (1. - src.a) * dest;
@@ -49,6 +49,7 @@ float3 speedFill(float x, float y) {
     float z = rail.w;
     float time = max(0., phase);
     float full = smoothstep(.56, .985, z);
+    if (railKind < -2.5) full = .84 + .16*full;
     float run = x - time;
     float crest = .5 + .5 * cos(6.283185 * (run + .043 * y));
     float gleam = crest * crest * crest * crest;
@@ -86,7 +87,12 @@ float4 track(float2 pos) {
     float shine = max(0., 1. - abs(t - phase) * 3.5);
     float4 color = mix(low, high, clamp(.06 + t * .96 + shine * .17, 0., 1.));
     color.rgb += (.19 * shine * shine + .048 * max(0., -y / rail.z)) * optics.z;
-    if (railKind > .5) {
+    if (railKind < -.5 && railKind > -2.5) {
+        float hue = .5 + phase + t * .83 + .021 * (y / rail.z);
+        float3 rgb = abs(fract(hue + float3(0., .66667, .33333)) * 6. - 3.);
+        color.rgb = .22 + .78 * clamp(rgb - 1., 0., 1.);
+        if (railKind < -1.5) color.rgb *= .59;
+    } else if (railKind > .5 || railKind < -2.5) {
         // Continue the moving texture through the two end caps. Clamping
         // the phase coordinate here drags a single spark into a long bar.
         color.rgb = speedFill((pos.x - rail.x) / max(1., rail.y - rail.x), clamp(y / rail.z, -1., 1.));
@@ -150,6 +156,13 @@ half4 main(float2 p) {
     float hot = shine * shine * shine * side;
     float rim = 1. - smoothstep(.10, 1.04, d / dp);
     float reflection = (.014 * edge + .10 * lip * hot + rim * (.075 + .94 * hot)) * optics.z;
+    if (shape.z > 0.) {
+        // A wide highlight on the crown and a sharper return on the inner lip.
+        float crown = smoothstep(.31, 1., -unit.y - .28 * unit.x + .14 * optics.w);
+        float ring = 1. - smoothstep(.26, 1.50, abs(d / dp - .70));
+        reflection += (.25 * crown * edge + .12 * shine * lip +
+                       (.23 + .27 * shine) * ring) * optics.z;
+    }
     float3 dye = tint.rgb;
     if (rail.z > 0.) {
         float3 railColor = mix(low.rgb, high.rgb, rail.w);

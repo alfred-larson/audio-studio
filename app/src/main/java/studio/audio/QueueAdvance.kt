@@ -30,8 +30,15 @@ internal class QueueAdvance private constructor(
 
 /** A playback gesture has priority over the intent captured when loading
  * started, including a Pause/Stop or headphone disconnection before attach. */
-internal data class PlaybackRequest(val autoStart: Boolean, val sleepGeneration: Long) {
-    fun pause() = copy(autoStart = false)
+internal class PlaybackRequest private constructor(private val mode: Mode, val sleepGeneration: Long) {
+    private enum class Mode { OPEN, PLAY, PAUSED }
+
+    constructor(autoStart: Boolean, sleepGeneration: Long) :
+        this(if (autoStart) Mode.PLAY else Mode.OPEN, sleepGeneration)
+
+    val autoStart get() = mode == Mode.PLAY
+    val paused get() = mode == Mode.PAUSED
+    fun pause() = if (autoStart) PlaybackRequest(Mode.PAUSED, sleepGeneration) else this
     fun resume(generation: Long) = PlaybackRequest(true, generation)
     fun permitted(generation: Long) = autoStart && sleepGeneration == generation
 }

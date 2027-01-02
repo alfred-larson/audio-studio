@@ -10,6 +10,10 @@ enum class StudioLook(
 ) {
     LAVENDER(StudioLabel("Лаванда", "Lavender", "Лаванда"), false, 0x4b3995, 0xfbfaff, 0xe9e6ff, 0xffffff, 84),
     AMOLED(StudioLabel("AMOLED"), true, 0xf5f5f5, 0x000000, 0x000000, 0x000000, 86),
+    PRISM(StudioLabel("Призма", "Prism", "Призма"), true, 0xffdff5, 0x41085e, 0x861348, 0x46043f, 76),
+    ONYX(StudioLabel("Оникс", "Onyx", "Онікс"), true, 0xefcdff, 0x06010c, 0x25051f, 0x12051d, 74),
+    IRIS(StudioLabel("Ирис", "Iris", "Ірис"), true, 0xcb98ff, 0x2a0c36, 0x2a0c36, 0x351343, 100),
+    BAD_TRIP(StudioLabel("Bad Trip"), true, 0xc2ff46, 0x070819, 0x1b0b30, 0x0a0919, 84),
     MIDNIGHT(StudioLabel("Полночь", "Midnight", "Опівніч"), true, 0xadcaff, 0x071125, 0x180f30, 0x080e20, 72),
     NEON(StudioLabel("Неон", "Neon", "Неон"), true, 0x4aface, 0x001d26, 0x230539, 0x030f19, 76),
     HOLOGRAPHIC(StudioLabel("Голограмма", "Hologram", "Голограма"), true, 0xd9b7ff, 0x290d49, 0x032644, 0x150d2f, 68),
@@ -26,6 +30,8 @@ enum class StudioLook(
     FROST(StudioLabel("Иней", "Frost", "Іній"), false, 0x255c76, 0xe9f7fe, 0xcbe5f1, 0xf3fbff, 81);
 
     val title: String get() = caption.text
+    internal val iridescent get() = this == PRISM || this == ONYX || this == BAD_TRIP
+    internal val expressive get() = this == AMOLED || this == IRIS || this == BAD_TRIP
 }
 
 enum class GradientMode(private val caption: StudioLabel) {
@@ -64,12 +70,20 @@ data class Palette(
 // grey, and the same highlight colour needs different contrast in daylight.
 internal fun StudioLook.palette(dark: Boolean): Palette {
     val base = Palette(this)
+    if (this == StudioLook.PRISM && dark) return base.copy(text = 0xfffbff, icons = 0xfff4fc)
+    if (this == StudioLook.ONYX && dark) return base.copy(text = 0xfff8ff, icons = 0xf9ecff)
+    if (this == StudioLook.IRIS && dark) return base.copy(text = 0xf5e1ff, icons = 0xdab0ff)
+    if (this == StudioLook.BAD_TRIP && dark) return base.copy(text = 0xfcfaff, icons = 0x78faff)
     if (this.dark == dark) return base
     fun pair(accent: Int, start: Int, end: Int, panel: Int, ink: Int, icons: Int = accent) =
         Palette(this, accent, start, end, panel, ink, icons, dark = dark)
     return when (this) {
         StudioLook.LAVENDER -> pair(0xd0bfff, 0x0b081b, 0x24174a, 0x100d22, 0xfcfaff, 0xe0d5ff)
         StudioLook.AMOLED -> pair(0x151519, 0xf7f7f8, 0xf7f7f8, 0xffffff, 0x141418)
+        StudioLook.PRISM -> pair(0x791755, 0xffe0ef, 0xffebcf, 0xfff4f8, 0x27082e, 0x4b0b49)
+        StudioLook.ONYX -> pair(0x511277, 0xf3e4ff, 0xffdaee, 0xfcf4ff, 0x1b0528, 0x3d0d52)
+        StudioLook.IRIS -> pair(0x220832, 0xc482ff, 0xc482ff, 0xd9acff, 0x100416, 0x271136)
+        StudioLook.BAD_TRIP -> pair(0x4714ba, 0xece4ff, 0xc6fff3, 0xfffaff, 0x11072d, 0x5b168d)
         StudioLook.MIDNIGHT -> pair(0x354eaa, 0xe9f3ff, 0xe6e1fa, 0xf9fbff, 0x141e3a)
         StudioLook.NEON -> pair(0x006155, 0xe0fff3, 0xe5effd, 0xf6fffc, 0x062b2e, 0x5545a8)
         StudioLook.HOLOGRAPHIC -> pair(0x733099, 0xfce6ff, 0xcbeaff, 0xfffaff, 0x351b45, 0x5049ac)
@@ -148,6 +162,15 @@ data class Appearance(
     val panelEntry: PanelEntry = PanelEntry()
 ) {
     val palette get() = if (dark) night else day
+    internal val iridescentGlass get() = liquidGlass && palette.look.iridescent
+    internal val iris get() = !liquidGlass && palette.look == StudioLook.IRIS
+    internal val badTrip get() = palette.look == StudioLook.BAD_TRIP
+    // Apply the theme's type size independently of the saved accessibility scale.
+    internal val typeScale get() = textScale / 100f * when {
+        iris -> 1.20f
+        badTrip -> 1.12f
+        else -> 1f
+    }
     val panelEffects get() = liquidGlass || panelBlur > 0
     val tiltActive get() = panelTilt && animations && parallax > 0
     val blurDp get() = panelBlur.coerceIn(0, 100) * .32f
@@ -169,7 +192,10 @@ data class Appearance(
     fun withLook(look: StudioLook): Appearance {
         val design = when (look) {
             StudioLook.LAVENDER -> return lavender(dark).copy(panelTilt = panelTilt, parallax = parallax, panelEntry = panelEntry)
-            StudioLook.AMOLED -> LookDesign(VisualStyle.PARTICLES, 0, 0, glass = false)
+            StudioLook.AMOLED, StudioLook.IRIS -> LookDesign(VisualStyle.PARTICLES, 0, 0, glass = false)
+            StudioLook.PRISM -> LookDesign(VisualStyle.PRISM, 0, 96, depth = 64, split = 23, tint = 36, width = 19)
+            StudioLook.ONYX -> LookDesign(VisualStyle.ONYX, 0, 100, depth = 72, split = 22, tint = 18, width = 21)
+            StudioLook.BAD_TRIP -> LookDesign(VisualStyle.BAD_TRIP, 0, 100, depth = 86, split = 42, tint = 74, width = 18)
             StudioLook.MIDNIGHT -> LookDesign(VisualStyle.AURORA, 1, 62, tint = 68)
             StudioLook.NEON -> LookDesign(VisualStyle.PLASMA, 1, 64, split = 38, tint = 72)
             StudioLook.HOLOGRAPHIC -> LookDesign(VisualStyle.HOLOGRAM, 0, 67, split = 52, width = 26)
@@ -185,20 +211,28 @@ data class Appearance(
             StudioLook.AFTERGLOW -> LookDesign(VisualStyle.AURORA, 2, 74, tint = 62)
             StudioLook.FROST -> LookDesign(VisualStyle.MESH, 2, 74, depth = 28, split = 8)
         }
-        // A colour or font edit must not carry Lavender's particles and boosted
-        // motion into a different look. Preserve device and accessibility choices.
-        val source = if (palette.look == StudioLook.LAVENDER) Appearance(
+        // Neither the snow nor the boosted motion belongs to the next look.
+        // Keep the user's rendering, layout and accessibility preferences.
+        val source = if (palette.look == StudioLook.LAVENDER || palette.look.iridescent || look.iridescent ||
+            palette.look == StudioLook.IRIS || look == StudioLook.IRIS) Appearance(
             dark = dark, textScale = textScale, iconScale = iconScale, animations = animations,
             panelTilt = panelTilt, parallax = parallax, panelEntry = panelEntry,
             visuals = visuals.copy(response = 100, speed = 100)
         ) else this
         return source.copy(
             day = look.palette(false), night = look.palette(true),
-            visuals = source.visuals.copy(style = design.style, preset = design.preset, matchTheme = true,
-                hue = 0, version = VisualVersion.CURRENT, brightness = design.brightness),
-            font = StudioFont.UNBOUNDED, radius = if (look == StudioLook.AMOLED) 26 else 32, buttonRadius = 32,
+            visuals = source.visuals.copy(enabled = look.iridescent || source.visuals.enabled,
+                style = design.style, preset = design.preset, matchTheme = !look.iridescent, hue = 0,
+                version = VisualVersion.CURRENT, brightness = design.brightness),
+            font = when (look) {
+                StudioLook.IRIS -> StudioFont.MANROPE
+                StudioLook.BAD_TRIP -> StudioFont.ONEST
+                else -> StudioFont.UNBOUNDED
+            },
+            radius = if (look.expressive) 26 else 32, buttonRadius = 32,
             iconStyle = IconStyle.ROUNDED, buttonStyle = ButtonStyle.FILLED, liquidGlass = design.glass,
-            borders = true, glassDepth = design.depth, glassDispersion = design.split,
+            borders = look != StudioLook.IRIS, glassDepth = design.depth, glassDispersion = design.split,
+            glassHighlights = if (look.iridescent) 100 else source.glassHighlights,
             glassTint = design.tint, glassRimWidth = design.width
         )
     }

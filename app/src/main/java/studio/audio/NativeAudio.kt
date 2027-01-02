@@ -23,7 +23,11 @@ object NativeAudio {
         immediate: Boolean,
         growing: Boolean,
         cutAt: Long,
-        cutFrames: Long
+        cutFrames: Long,
+        stemPath: String?,
+        laneValues: DoubleArray?,
+        laneWindows: LongArray?,
+        audible: Int
     )
 
     external fun seek(handle: Long, position: Long)
@@ -40,6 +44,7 @@ object NativeAudio {
     external fun scanResult(handle: Long): DoubleArray
 
     external fun tempo(path: String): DoubleArray?
+    external fun musicPeaks(samples: ShortArray): IntArray?
     external fun waveform(handle: Long, points: Int): FloatArray
     external fun eqCurve(params: DoubleArray, points: Int): FloatArray
 
@@ -68,10 +73,11 @@ data class EngineConfig(
     // Positions, fades and speed automation use the joined timeline. Only
     // the PCM reader skips these original source frames.
     val cutAt: Long = 0L,
-    val cutFrames: Long = 0L
+    val cutFrames: Long = 0L,
+    val stems: StemRender? = null
 ) {
     val tailFrames: Long
-        get() = if (keepTail) effectTail(params) else 0L
+        get() = if (keepTail) stems?.tail ?: effectTail(params) else 0L
 
     val outputFrames: Long
         get() = params.outputFrames(end - start) + tailFrames
@@ -87,7 +93,11 @@ data class EngineConfig(
             immediate,
             growing,
             cutAt,
-            cutFrames
+            cutFrames,
+            stems?.folder,
+            stems?.effects,
+            stems?.windows,
+            stems?.audible ?: 0
         )
     }
 }

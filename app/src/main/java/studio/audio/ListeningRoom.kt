@@ -53,7 +53,7 @@ private fun ListeningContent(vm: StudioViewModel, onBack: () -> Unit, library: (
         val info = songInfo(audio, vm.sourceArtwork)
         if (reversedName && info.inferredOrder) info.reversed() else info
     }
-    val reverse = !vm.bypass && vm.params[Param.REVERSE] > .5
+    val reverse = vm.reversed
     val region = vm.selection
     fun mapFrame(frame: Long) = region.source(frame, reverse)
     val clock = remember(audio.pcm) { mutableLongStateOf(mapFrame(vm.cursor)) }

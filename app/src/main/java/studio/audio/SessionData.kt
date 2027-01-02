@@ -68,7 +68,8 @@ internal data class SavedSession(
     val track: String? = null,
     val projectId: String? = null,
     val tags: TrackTags? = null,
-    val removeInside: Boolean = false
+    val removeInside: Boolean = false,
+    val stems: StemMix? = null
 )
 
 /** Wire format shared by the last open editor and named local projects. */
@@ -78,6 +79,7 @@ internal fun encodeSession(session: SavedSession): JSONObject {
 
     return JSONObject().apply {
         put("version", 2)
+        session.stems?.let { put("stems", it.json()) }
         session.tags?.let { put("export_tags", it.json()) }
         session.notes.json()?.let { put("notes", it) }
         session.track?.let { put("track", it) }
@@ -122,6 +124,7 @@ internal fun decodeSession(json: JSONObject, frames: Long): SavedSession {
         name = json.getString("name"),
         projectId = json.optString("project_id").takeIf { it.isNotBlank() },
         tags = TrackTags.read(json.optJSONObject("export_tags")),
+        stems = StemMix.read(json.optJSONObject("stems"), frames),
         notes = ClipNotes.read(json.optJSONObject("notes"), frames),
         track = if (json.has("track")) json.optString("track") else null,
         original = json.optString("original"),

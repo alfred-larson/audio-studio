@@ -136,7 +136,7 @@ internal class ProjectShelf(
             val cover = project.session.tags?.coverKey?.let { audioFiles.covers.backup(it) }
             val file = files.audio(project)
             applicationContext.writeDocument(uri) { out ->
-                ProjectArchive.write(out, project, file, cover) { n -> progress = n }
+                ProjectArchive.write(out, project, file, cover, audioFiles.stemPacks) { n -> progress = n }
             }
         }, { notice = appText(R.string.ui_saved_a_copy_of_as_a_zip, project.title) }, appText(R.string.ui_couldnt_save_the_zip_check_available_storage))
     }
@@ -151,7 +151,7 @@ internal class ProjectShelf(
                 val input = applicationContext.contentResolver.openInputStream(uri)
                     ?: error(appText(R.string.ui_cant_access_the_archive))
                 val copy = input.use {
-                    ProjectArchive.read(it, scratch, applicationContext.noBackupFilesDir.usableSpace) { n ->
+                    ProjectArchive.read(it, scratch, applicationContext.noBackupFilesDir.usableSpace, audioFiles.stemPacks) { n ->
                         progress = n
                     }
                 }

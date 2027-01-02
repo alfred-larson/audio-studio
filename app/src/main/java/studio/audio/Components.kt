@@ -41,18 +41,23 @@ fun StudioButton(
 ) {
     val colors = MaterialTheme.colorScheme
     if (LocalAppearance.current.liquidGlass) {
-        LiquidAction(onClick, modifier, enabled, contentPadding, style = style, content = content)
+        LiquidAction(onClick, modifier, enabled, contentPadding, style = style,
+            phaseOffset = if (join == ButtonJoin.START) .09f else .57f, content = content)
         return
     }
     val source = remember { MutableInteractionSource() }
+    val shape = studioPressShape(source, join = join)
+    val a = LocalAppearance.current
+    val trip = LocalTripPhase.current.takeIf { enabled && style == ButtonStyle.FILLED }
     Button(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.tripFill(trip, a.dark, shape, if (join == ButtonJoin.END) .41f else .12f),
         enabled = enabled,
-        shape = studioPressShape(source, join = join), interactionSource = source,
+        shape = shape, interactionSource = source,
         contentPadding = contentPadding,
         colors = when (style) {
-            ButtonStyle.FILLED -> ButtonDefaults.buttonColors()
+            ButtonStyle.FILLED -> if (trip == null) ButtonDefaults.buttonColors()
+                else ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = a.tripInk)
             ButtonStyle.TONAL -> ButtonDefaults.buttonColors(
                 containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer
             )
@@ -109,7 +114,8 @@ fun SectionTitle(title: String, subtitle: String? = null, icon: Glyph? = null) {
 internal fun SectionIcon(icon: Glyph) {
     val c = MaterialTheme.colorScheme
     if (LocalAppearance.current.expressive) {
-        Box(Modifier.size(34.dp).background(c.primaryContainer, MaterialTheme.shapes.small),
+        Box(Modifier.size(if (LocalAppearance.current.iris) 30.dp else 34.dp)
+            .background(c.primaryContainer, MaterialTheme.shapes.small),
             contentAlignment = Alignment.Center) {
             StudioIcon(icon, null, Modifier.size(21.dp), tint = c.primary)
         }
@@ -171,7 +177,7 @@ fun ExpandableSection(
                         open = !open
                         haptic.click()
                     }
-                    .heightIn(min = 58.dp)
+                    .heightIn(min = if (LocalAppearance.current.iris) 50.dp else 58.dp)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -296,7 +302,10 @@ fun NumberDialog(
 }
 
 @Composable
-fun AudioSlider(control: Control, value: Double, finished: () -> Unit = {}, onChange: (Double) -> Unit) {
+fun AudioSlider(
+    control: Control, value: Double, finished: () -> Unit = {},
+    inlineValue: Boolean = false, onChange: (Double) -> Unit
+) {
     var editing by remember { mutableStateOf(false) }
 
     val haptics = rememberPixelHaptics()
@@ -319,16 +328,7 @@ fun AudioSlider(control: Control, value: Double, finished: () -> Unit = {}, onCh
         formatted(value, control.step)
     }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(text = control.title, fontSize = 14.sp, modifier = Modifier.weight(1f))
-
-            ParameterValue(control, display) { editing = true }
-        }
-
+    val rail: @Composable (Modifier) -> Unit = { modifier ->
         StudioSlider(
             parameter = control.id,
             value = value.toFloat().coerceIn(control.min.toFloat(), control.max.toFloat()),
@@ -347,8 +347,24 @@ fun AudioSlider(control: Control, value: Double, finished: () -> Unit = {}, onCh
                 finished()
             },
             valueRange = control.min.toFloat()..control.max.toFloat(),
-            modifier = Modifier.fillMaxWidth().height(42.dp).semantics { contentDescription = control.title }
+            modifier = modifier.height(42.dp).semantics { contentDescription = control.title }
         )
+    }
+
+    if (inlineValue) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            rail(Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            ParameterValue(control, display.removeSuffix(".0")) { editing = true }
+        }
+    } else {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(text = control.title, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                ParameterValue(control, display) { editing = true }
+            }
+            rail(Modifier.fillMaxWidth())
+        }
     }
 
     if (editing) {
@@ -395,7 +411,8 @@ private fun ParameterValue(control: Control, display: String, edit: () -> Unit) 
         contentColor = colors.onSurface,
         shape = if (glass || a.expressive) studioButtonShape else MaterialTheme.shapes.extraSmall
     ) {
-        Text("$display $unit".trimEnd(), Modifier.padding(horizontal = 10.dp, vertical = 7.dp).widthIn(min = width),
+        Text("$display $unit".trimEnd(), Modifier.padding(horizontal = 10.dp, vertical = if (a.iris) 4.dp else 7.dp)
+            .widthIn(min = width),
             style = style, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
     }
 }
@@ -460,7 +477,7 @@ fun ChoiceRow(
         )
     }
 
-    val row = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+    val row = Modifier.fillMaxWidth().padding(vertical = if (appearance.iris) 0.dp else 6.dp)
     if (scrollable) {
         LazyRow(row, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(choices, key = { it }) { Chip(it) }

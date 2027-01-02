@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.clip
@@ -22,10 +23,17 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.UnplacedAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 
 internal const val DOCK_FADE_GAP = 8f
 internal const val DOCK_BOTTOM_GAP = 8f
+
+// Keep the main controls above the floating dock on short screens. Only group
+// the standard rows so that the user's hidden or reordered controls stay put.
+internal fun useWidePlayer(window: DpSize, parts: List<String>): Boolean =
+    window.height < 510.dp && window.width >= 650.dp && parts.size >= 4 &&
+        parts[0] == "track" && parts[1] == "wave" && parts[2] == "clock" && parts[3] == "transport"
 
 internal data class DockSections(val left: List<String>, val playback: List<String>, val right: List<String>)
 
@@ -81,10 +89,15 @@ internal fun EditorDock(
     Box(Modifier.fillMaxWidth().clipToBounds().windowInsetsPadding(insets)
         .padding(bottom = DOCK_BOTTOM_GAP.dp, start = 12.dp, end = 12.dp),
         contentAlignment = Alignment.Center) {
-        BoxWithConstraints(Modifier.widthIn(max = 482.dp).fillMaxWidth()) {
-            val diameter = ((maxWidth - 166.dp) / 2f).coerceIn(54.dp, 64.dp)
+        // When there is enough room, put the two floating keys beside the
+        // 720 dp editor, keeping the transport the same size while scrolling.
+        val window = LocalWindowInfo.current.containerDpSize
+        val spread = window.height < 510.dp && window.width >= 880.dp
+        BoxWithConstraints(Modifier.widthIn(max = if (spread) 884.dp else 482.dp).fillMaxWidth()) {
+            val diameter = if (a.iris) 52.dp else ((maxWidth - 166.dp) / 2f).coerceIn(54.dp, 64.dp)
             val span = (maxWidth - diameter * 2f - 16.dp).coerceAtLeast(0.dp)
-            val middle = (maxWidth * .55f).coerceAtLeast(158.dp).coerceAtMost(span)
+            val fraction = if (a.iris) .48f else .55f
+            val middle = ((if (spread) 482.dp else maxWidth) * fraction).coerceAtLeast(158.dp).coerceAtMost(span)
             @Composable
             fun Piece(actions: List<String>, index: Int) {
                 if (actions.isEmpty()) return

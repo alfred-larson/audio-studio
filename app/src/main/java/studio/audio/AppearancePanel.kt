@@ -22,12 +22,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -287,6 +285,11 @@ internal fun SettingSlider(
     )
 }
 
+// Keep the full-colour backgrounds together without moving the older presets.
+private val visualRows = VisualStyle.entries
+    .partition { it == VisualStyle.PRISM || it == VisualStyle.ONYX || it == VisualStyle.BAD_TRIP }
+    .let { (films, others) -> others.chunked(3) + listOf(films) }
+
 @Composable
 private fun VisualChooser(
     a: Appearance,
@@ -344,7 +347,7 @@ private fun VisualChooser(
             SectionTitle(appText(R.string.ui_background_style))
             Spacer(Modifier.height(10.dp))
             Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (group in VisualStyle.entries.chunked(3)) {
+                for (group in visualRows) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (style in group) {
                             val selected = style == v.style
@@ -360,10 +363,7 @@ private fun VisualChooser(
                                         }
                                     }
                             ) {
-                                Image(
-                                    painterResource(style.thumbnail), null, Modifier.matchParentSize(),
-                                    contentScale = ContentScale.Crop
-                                )
+                                VisualSwatch(style, a.dark, Modifier.matchParentSize())
                                 Box(Modifier.matchParentSize().background(
                                     Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .85f)))
                                 ))
@@ -390,7 +390,7 @@ private fun VisualChooser(
             }
             Hint(appText(R.string.ui_preset))
             val presets = remember(v.style) { v.style.presets.map { it.title } }
-            ChoiceRow(presets, presets[v.preset]) {
+            ChoiceRow(presets, presets[v.preset], scrollable = v.style == VisualStyle.BAD_TRIP) {
                 update(a.copy(visuals = v.copy(preset = presets.indexOf(it))))
             }
             Spacer(Modifier.height(4.dp))

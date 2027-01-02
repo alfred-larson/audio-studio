@@ -54,7 +54,8 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
         return vm.source?.pcm == audio.pcm && vm.bypass == bypass && !vm.busy && !vm.streaming &&
             vm.loadProgress == null && config.start == now.start && config.end == now.end &&
             config.cutAt == now.cutAt && config.cutFrames == now.cutFrames &&
-            config.keepTail == now.keepTail && config.params.contentEquals(now.params)
+            config.keepTail == now.keepTail && config.params.contentEquals(now.params) &&
+            (config.stems?.same(now.stems) ?: (now.stems == null))
     }
 
     LaunchedEffect(lifecycle) {
@@ -130,7 +131,7 @@ private fun LoudnessPanel(vm: StudioViewModel, audio: AudioSource, close: () -> 
                                     style = MaterialTheme.typography.bodyMedium)
                                 val changed = abs(gain.volume - config.params[Param.VOLUME]) >= .005
                                 StudioButton(enabled = changed, onClick = {
-                                    if (current()) vm.change(Param.VOLUME, gain.volume)
+                                    if (current()) vm.setMaster(gain.volume)
                                     close()
                                 }, modifier = Modifier.fillMaxWidth()) {
                                     Text(if (changed) appText(R.string.ui_loudness_panel_apply, decimal(gain.volume)) else appText(R.string.ui_already_set))

@@ -21,7 +21,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-internal val Appearance.expressive get() = palette.look == StudioLook.AMOLED && !liquidGlass
+internal val Appearance.expressive get() = palette.look.expressive && !liquidGlass
 
 internal fun studioMotion(expressive: Boolean, enabled: Boolean, speed: Int): MotionScheme {
     if (!expressive) return MotionScheme.standard()
@@ -68,10 +68,14 @@ internal fun RowScope.MaterialSegment(
     val fill = lerp(colors.primaryContainer, colors.primary, strength)
     val ink = if ((fill.luminance() > .179f) == (colors.primary.luminance() > .179f))
         colors.onPrimary else colors.onPrimaryContainer
-    Row(Modifier.weight(weight).padding(1.dp).clip(shape).background(fill).then(modifier)
-        .heightIn(min = height - 2.dp).padding(horizontal = 1.dp),
+    val appearance = LocalAppearance.current
+    val trip = LocalTripPhase.current.takeIf { selected }
+    val inset = if (appearance.iris && height >= 42.dp) 4.dp else 1.dp
+    Row(Modifier.weight(weight).padding(horizontal = 1.dp, vertical = inset).clip(shape).background(fill)
+        .tripFill(trip, appearance.dark, shape, index * .19f, strength).then(modifier)
+        .heightIn(min = height - inset * 2).padding(horizontal = 1.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-    ) { label(index, ink) }
+    ) { label(index, if (trip != null && strength > .55f) appearance.tripInk else ink) }
 }
 
 @Composable
@@ -87,7 +91,7 @@ internal fun ExpansionIndicator(open: Boolean) {
     val amount = progress.coerceIn(0f, 1f)
     val shape = RoundedCornerShape((minOf(a.buttonRadius, 16) * (1f - .5f * amount)).dp)
     val fill = lerp(colors.primaryContainer, colors.primary, amount)
-    Box(Modifier.size(32.dp).background(fill, shape), contentAlignment = androidx.compose.ui.Alignment.Center) {
+    Box(Modifier.size(if (a.iris) 28.dp else 32.dp).background(fill, shape), contentAlignment = Alignment.Center) {
         StudioIcon(Glyph.ExpandMore, label, Modifier.size(22.dp).rotate(180f * progress),
             if (fill.luminance() > .179f) Color.Black else Color.White)
     }
@@ -103,7 +107,7 @@ internal fun TransportKey(
     active: Boolean = false, content: @Composable () -> Unit
 ) {
     if (width == null) {
-        IconButton(onClick, enabled = enabled, content = content)
+        StudioToolButton(onClick, enabled = enabled, active = active, content = content)
         return
     }
     val source = remember { MutableInteractionSource() }
@@ -114,7 +118,8 @@ internal fun TransportKey(
         items.getOrNull(index + 1) !in transportKeys, selected, press)
     val colors = MaterialTheme.colorScheme
     FilledTonalIconButton(
-        onClick, Modifier.size(width, 48.dp), enabled = enabled, shape = shape, interactionSource = source,
+        onClick, Modifier.size(width, if (LocalAppearance.current.iris) 40.dp else 48.dp),
+        enabled = enabled, shape = shape, interactionSource = source,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = if (active) colors.primary else colors.primaryContainer,
             contentColor = if (active) colors.onPrimary else colors.onPrimaryContainer),

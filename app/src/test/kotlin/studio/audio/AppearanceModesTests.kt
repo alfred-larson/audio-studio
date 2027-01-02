@@ -5,6 +5,96 @@ import java.lang.reflect.Proxy
 import org.junit.Test
 
 class AppearanceModesTests {
+    @Test fun fullColorThemesKeepTheOriginalGalleryOrderAndGlassSettings() {
+        check(StudioLook.entries.take(4) == listOf(
+            StudioLook.LAVENDER, StudioLook.AMOLED, StudioLook.PRISM, StudioLook.ONYX
+        ))
+        checkGlassLook(StudioLook.PRISM, VisualStyle.PRISM)
+        checkGlassLook(StudioLook.ONYX, VisualStyle.ONYX)
+        checkGlassLook(StudioLook.BAD_TRIP, VisualStyle.BAD_TRIP)
+    }
+
+    @Test fun badTripRetainsEverySceneAcrossGlassMaterialDayAndNight() {
+        val store = AppearanceStore(preferences())
+        val original = Appearance.defaults()
+        val theme = original.withLook(StudioLook.BAD_TRIP)
+        check(!original.badTrip && theme.badTrip)
+        check(theme.visuals.shader == "bad-trip" && theme.visuals.preset == 0)
+        val scenes = theme.visuals.style.presets
+        check(scenes.map { it.x } == (0..5).map { it.toFloat() })
+        for (preset in scenes.indices) {
+            val tuned = theme.copy(visuals = theme.visuals.copy(preset = preset, response = 146, speed = 83))
+            val material = tuned.copy(liquidGlass = false)
+            check(material.expressive && !material.iridescentGlass && !material.iris)
+            check(material.toggleMode().expressive)
+            check(material.copy(liquidGlass = true) == tuned)
+            for (mode in listOf(material, material.toggleMode())) {
+                store.save(mode)
+                check(store.load() == mode)
+                check(mode.withLook(StudioLook.AMOLED).expressive)
+                check(mode.withLook(StudioLook.LAVENDER) == Appearance.lavender(mode.dark))
+            }
+        }
+    }
+
+    private fun checkGlassLook(theme: StudioLook, style: VisualStyle) {
+        val store = AppearanceStore(preferences())
+        val night = Appearance.defaults().withLook(theme)
+        check(night == Appearance.defaults().withLook(StudioLook.AMOLED).withLook(theme))
+        check(night.toggleMode().toggleMode() == night)
+        for (look in listOf(night, night.toggleMode())) {
+            check(look.iridescentGlass && !look.expressive && !look.particles)
+            check(look.palette == theme.palette(look.dark))
+            check(look.visuals.enabled && look.visuals.brightness > 0 && !look.visuals.matchTheme)
+            check(look.visuals.style == style && look.visuals.shader == style.shader)
+            check(!look.visuals.simulated && look.visuals.fps == 120)
+            for (preset in style.presets.indices) {
+                val tuned = look.copy(visuals = look.visuals.copy(preset = preset, speed = 135, hue = -25))
+                store.save(tuned)
+                check(store.load() == tuned)
+            }
+            check(!look.copy(liquidGlass = false).iridescentGlass)
+            check(!look.forDisplay(VisualMode.POWER_SAVING).iridescentGlass)
+            check(!look.forDisplay(VisualMode.COOLING).visuals.enabled)
+            check(look.withLook(StudioLook.LAVENDER) == Appearance.lavender(look.dark))
+            val black = look.withLook(StudioLook.AMOLED)
+            check(black.expressive && black.visuals.brightness == 0 && !black.iridescentGlass)
+        }
+    }
+
+    @Test fun selectingIridescentThemesEnablesTheirBackgroundButDoesNotOverrideLaterEdits() {
+        val old = Appearance.defaults()
+        val custom = old.copy(animations = false, textScale = 112, iconScale = 95,
+            visuals = old.visuals.copy(enabled = false, fps = 90, nativeResolution = false))
+        val store = AppearanceStore(preferences())
+        for (theme in listOf(StudioLook.PRISM, StudioLook.ONYX, StudioLook.BAD_TRIP)) {
+            val next = custom.withLook(theme)
+            check(!next.animations && next.textScale == 112 && next.iconScale == 95)
+            check(next.visuals.enabled && next.visuals.fps == 90 && !next.visuals.nativeResolution)
+            store.save(next.copy(visuals = next.visuals.copy(enabled = false)))
+            check(!store.load().toggleMode().visuals.enabled)
+        }
+    }
+
+    @Test fun irisKeepsItsSolidSurfacesAndDoesNotLeakIntoAmoled() {
+        val store = AppearanceStore(preferences())
+        val initial = Appearance.defaults()
+        val iris = initial.withLook(StudioLook.ONYX).withLook(StudioLook.IRIS)
+        check(iris == initial.withLook(StudioLook.IRIS))
+        check(iris.withLook(StudioLook.AMOLED) == initial.withLook(StudioLook.AMOLED))
+        for (mode in listOf(iris, iris.toggleMode())) {
+            check(mode.iris && mode.expressive && !mode.liquidGlass)
+            check(mode.palette.opacity == 100 && !mode.borders && !mode.panelEffects)
+            check(mode.visuals.brightness == 0 && !mode.particles && mode.font == StudioFont.MANROPE)
+            check(mode.typeScale == 1.2f && mode.textScale == 100)
+            check(mode.withLook(StudioLook.AMOLED).typeScale == 1f)
+            check(mode.copy(textScale = 125).typeScale == 1.5f)
+            check(!mode.copy(liquidGlass = true).iris)
+            store.save(mode)
+            check(store.load() == mode)
+        }
+    }
+
     @Test fun amoledKeepsItsBlackBackdropAfterRestartAndManualEditsWin() {
         val store = AppearanceStore(preferences())
         val dark = Appearance.defaults().withLook(StudioLook.AMOLED)

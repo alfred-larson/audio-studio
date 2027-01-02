@@ -65,13 +65,23 @@ data class LibraryTrack(
     val title get() = if (uri.startsWith(PROJECT_REF)) name else
         tagTitle.ifBlank { name.withoutAudioExtension().ifBlank { name } }
     val subtitle get() = artist.ifBlank { album.ifBlank { folder } }
-    internal val detail: String
+    internal val description: String
         get() {
-            if (uri.startsWith(PROJECT_REF)) return listOf(localText("Проект", "Project", "Проєкт"), artist, durationLabel(seconds))
+            if (uri.startsWith(PROJECT_REF)) return listOf(localText("Проект", "Project", "Проєкт"), artist)
                 .filter { it.isNotBlank() }.joinToString(" · ")
             val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
             val format = if (ext in audioExtensions && ext != "audio") ext.uppercase(Locale.ROOT) else ""
-            return listOf(subtitle, format, durationLabel(seconds)).filter { it.isNotBlank() }.joinToString(" · ")
+            return listOf(subtitle, format).filter { it.isNotBlank() }.joinToString(" · ")
+        }
+    internal val detail: String
+        get() {
+            val info = description
+            val time = durationLabel(seconds)
+            return when {
+                time.isEmpty() -> info
+                info.isEmpty() -> time
+                else -> "$info · $time"
+            }
         }
     internal val searchFields by lazy(LazyThreadSafetyMode.PUBLICATION) { SearchFields(this) }
 }

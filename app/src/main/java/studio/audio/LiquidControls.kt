@@ -36,11 +36,42 @@ internal fun controlSpring(value: Float, stiffness: Float = 1100f, follow: Boole
         label = "Lens motion")
 }
 
+// Keep the Material button's touch target, ripple and semantics. Only the
+// smaller circle inside it projects a lens onto the moving background.
+@Composable
+internal fun StudioToolButton(
+    onClick: () -> Unit, enabled: Boolean = true, active: Boolean = false, content: @Composable () -> Unit
+) {
+    val a = LocalAppearance.current
+    if (!a.iridescentGlass) {
+        IconButton(onClick, enabled = enabled, content = content)
+        return
+    }
+    val lens = rememberControlLens()
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val lift = controlSpring(if (pressed) 1f else 0f)
+    val color = MaterialTheme.colorScheme.primary.copy(when {
+        !enabled -> .05f
+        active -> .34f
+        else -> .095f + .001f * a.glassTint
+    })
+    val trip = LocalTripPhase.current.takeIf { enabled }
+    IconButton(onClick, enabled = enabled, interactionSource = source, content = content,
+        modifier = Modifier.sceneLens(lens).drawBehind {
+            val p = lift.value.coerceIn(0f, 1f)
+            val diameter = min(size.minDimension, 40.dp.toPx()) * (1f - .06f * p)
+            val tint = trip?.let { tripColor(it.floatValue, a.dark).copy(alpha = color.alpha) } ?: color
+            lens.draw(this, tint, width = diameter, height = diameter, lift = p)
+        })
+}
+
 @Composable
 internal fun LiquidAction(
     onClick: () -> Unit, modifier: Modifier, enabled: Boolean, padding: PaddingValues,
     selected: Boolean? = null, style: ButtonStyle = LocalAppearance.current.buttonStyle,
     role: Role = if (selected == null) Role.Button else Role.RadioButton,
+    phaseOffset: Float = if (selected == true) .11f else .32f,
     content: @Composable RowScope.() -> Unit
 ) {
     val a = LocalAppearance.current
@@ -51,16 +82,21 @@ internal fun LiquidAction(
     val lens = rememberControlLens()
     val outlined = style == ButtonStyle.OUTLINE
     val tonal = style == ButtonStyle.TONAL
+    val clear = a.iridescentGlass && style == ButtonStyle.FILLED && selected == null
+    val trip = LocalTripPhase.current.takeIf { enabled && style == ButtonStyle.FILLED && selected != false }
     val tint = when {
         !enabled -> colors.onSurface.copy(.12f)
+        trip != null -> colors.primary.copy(.11f)
         selected == false -> colors.primary.copy(.12f + .001f * a.glassTint)
         outlined -> colors.primary.copy(if (selected == true) .28f else .09f)
         tonal -> colors.primaryContainer.copy(.74f)
+        clear -> colors.primary.copy(.14f + .001f * a.glassTint)
         else -> colors.primary.copy(a.actionTint)
     }
     val ink = when {
         !enabled -> colors.onSurface.copy(.45f)
-        selected == false -> colors.onSurface
+        trip != null -> a.tripInk
+        selected == false || clear -> colors.onSurface
         outlined -> colors.primary
         tonal -> colors.onPrimaryContainer
         else -> colors.onPrimary
@@ -75,6 +111,7 @@ internal fun LiquidAction(
             scaleX = 1f + .028f * p
             scaleY = 1f - .046f * p
         }
+        .tripFill(trip, a.dark, studioButtonShape, phaseOffset, .94f)
         .drawBehind {
             val p = lift.value.coerceIn(0f, 1f)
             lens.draw(this, tint.copy(alpha = tint.alpha * (1f - .12f * p)),
@@ -121,7 +158,7 @@ private fun railMotion(duration: Int): State<Float> {
 @Composable
 internal fun WithSharedRailMotion(content: @Composable () -> Unit) {
     val style = LocalAppearance.current
-    if (!style.liquidGlass || !style.animations) {
+    if (!style.liquidGlass || !style.animations || LocalTripPhase.current != null) {
         content()
         return
     }
@@ -144,21 +181,24 @@ internal fun StudioSlider(
     val span = valueRange.endInclusive - valueRange.start
     val amount = if (span > 0) ((value - valueRange.start) / span).coerceIn(0f, 1f) else 0f
     val speed = parameter == Param.SPEED && !LocalVisualMode.current.simple
+    val spectrum = LocalTripPhase.current
+    val trip = spectrum.takeUnless { speed }
+    val phaseOffset = ((parameter ?: 0) * .27f) % 1f
     // The effect or preset is the source of truth, including after an undo.
     val slider = remember(steps, valueRange) { SliderState(value, steps, valueRange) }
     slider.value = value
     val source = remember { MutableInteractionSource() }
     if (!a.liquidGlass) {
-        val style = SliderDefaults.colors(activeTrackColor = if (speed) Color.Transparent else colors.primary,
+        val style = SliderDefaults.colors(activeTrackColor = if (speed || trip != null) Color.Transparent else colors.primary,
             inactiveTrackColor = when {
                 a.expressive -> colors.outline.copy(.84f)
                 parameter != null -> colors.outline
                 else -> Color.Unspecified
             })
-        val track = if (speed) {
-            Modifier.materialSpeed(amount, a, if (a.expressive) RailColors(colors.onSurfaceVariant,
-                colors.primary, colors.surfaceVariant, speed = true)
-            else railColors(parameter, colors.primary, colors.surfaceVariant, a.dark))
+        val track = if (speed || trip != null) {
+            Modifier.materialRail(amount, a, if (a.expressive) RailColors(colors.onSurfaceVariant,
+                colors.primary, colors.surfaceVariant, speed = speed, trip = spectrum != null)
+            else railColors(parameter, colors.primary, colors.surfaceVariant, a.dark), trip, phaseOffset)
         } else Modifier
         Slider(slider, onValueChange, modifier,
             onValueChangeFinished = onValueChangeFinished, colors = style, interactionSource = source,
@@ -174,25 +214,25 @@ internal fun StudioSlider(
     val dragged by source.collectIsDraggedAsState()
     val lift = controlSpring(if (dragged || pressed) 1f else 0f)
     val lens = rememberControlLens()
-    val rail = remember(parameter, colors, a.dark) {
-        railColors(parameter, colors.primary, colors.onSurface.copy(.18f), a.dark)
+    val rail = remember(parameter, colors, a.dark, spectrum) {
+        val base = railColors(parameter, colors.primary, colors.onSurface.copy(.18f), a.dark)
+        if (spectrum == null) base else base.copy(trip = true)
     }
     val shared = LocalRailMotion.current
     var visible by remember { mutableStateOf(false) }
-    val railArea = if (shared == null && a.animations) {
+    val railArea = if (trip == null && (shared == null || rail.speed) && a.animations) {
         modifier.onVisibilityChanged(minFractionVisible = 0f) { visible = it }
     } else modifier
-    val shimmer = if (rail.speed) speedPhase(amount, a, visible) else if (a.animations && amount > 0f) {
+    val shimmer = if (trip != null) null else if (rail.speed) speedPhase(amount, a, visible) else if (a.animations && amount > 0f) {
         shared ?: if (visible) railMotion(a.duration(2300)) else null
     } else null
-    val phaseOffset = ((parameter ?: 0) * .27f) % 1f
     // Keep Material's touch mapping, keyboard controls, TalkBack and discrete steps.
     // The invisible thumb sets the exact travel used by both hit testing and the lens.
     Slider(slider, onValueChange, railArea.sceneLens(lens).graphicsLayer().drawBehind {
         val edge = min(23.dp.toPx(), size.width * .5f)
         val x = edge + (size.width - 2f * edge) * amount
         val p = lift.value.coerceIn(0f, 1f)
-        val phase = shimmer?.let {
+        val phase = if (trip != null) trip.floatValue + phaseOffset else shimmer?.let {
             if (rail.speed) it.value else ((it.value + phaseOffset) % 1f) * (amount + .64f) - .32f
         } ?: -1f
         val thickness = (if (rail.speed) 10f + 4f * amount * amount else 10f) * density
@@ -248,13 +288,16 @@ internal fun Modifier.lensDrag(
 internal fun StudioSwitch(checked: Boolean, change: (Boolean) -> Unit) {
     val a = LocalAppearance.current
     val scheme = MaterialTheme.colorScheme
+    val trip = LocalTripPhase.current.takeIf { checked }
     if (!a.liquidGlass) {
         Switch(checked = checked, onCheckedChange = null,
+            modifier = Modifier.tripFill(trip, a.dark, androidx.compose.foundation.shape.CircleShape, .6f),
             thumbContent = if (a.expressive && checked) ({
                 StudioIcon(Glyph.Check, null, Modifier.size(16.dp), scheme.primary)
             }) else null,
             colors = SwitchDefaults.colors(
-            checkedTrackColor = scheme.primary, checkedThumbColor = scheme.onPrimary,
+            checkedTrackColor = if (trip == null) scheme.primary else Color.Transparent,
+            checkedThumbColor = if (trip == null) scheme.onPrimary else a.tripInk,
             uncheckedTrackColor = scheme.surfaceVariant, uncheckedThumbColor = scheme.onSurfaceVariant,
             uncheckedBorderColor = scheme.outline))
         return
@@ -277,7 +320,7 @@ internal fun StudioSwitch(checked: Boolean, change: (Boolean) -> Unit) {
         val t = rest.value.coerceIn(0f, 1f)
         val p = maxOf(lift.value, 1f - abs(t * 2f - 1f)).coerceIn(0f, 1f)
         val x = center.x + size.width * (t - .5f) * travel
-        val color = lerp(off, on, t)
+        val color = lerp(off, trip?.let { tripColor(it.floatValue + .6f, a.dark) } ?: on, t)
         scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
             lens.draw(this, glassColor.copy(.075f + .0009f * a.glassTint), x = x,
                 width = (44f + 3f * p) * density, height = (30f + 4f * p) * density, lift = p,

@@ -52,10 +52,14 @@ internal fun speedPhase(fraction: Float, a: Appearance, visible: Boolean): State
 // Expressive keeps the Material handle, thumb gap and stop marker. Only
 // the active part changes colour, isolated from the rest of the slider.
 @Composable
-internal fun Modifier.materialSpeed(fraction: Float, a: Appearance, rail: RailColors): Modifier {
+internal fun Modifier.materialRail(
+    fraction: Float, a: Appearance, rail: RailColors, trip: FloatState?, offset: Float
+): Modifier {
     var visible by remember { mutableStateOf(false) }
-    val phase = speedPhase(fraction, a, visible)
-    return onVisibilityChanged(minFractionVisible = 0f) { visible = it }.graphicsLayer().drawWithCache {
+    val phase = if (trip == null) speedPhase(fraction, a, visible) else null
+    val track = if (trip == null) onVisibilityChanged(minFractionVisible = 0f) { visible = it } else this
+    return track.graphicsLayer().drawWithCache {
+        val spectrum = trip?.let { TripGradient(size.width * 1.2f, a.dark) }
         val width = (fraction * size.width - 8.dp.toPx()).coerceAtLeast(0f)
         val radius = size.height / 2f
         val outer = CornerRadius(min(radius, width / 2f))
@@ -66,7 +70,9 @@ internal fun Modifier.materialSpeed(fraction: Float, a: Appearance, rail: RailCo
         onDrawBehind {
             if (width > 0f) {
                 scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
-                    clipPath(path) {
+                    if (spectrum != null) {
+                        drawPath(path, spectrum.at(trip.floatValue + offset))
+                    } else clipPath(path) {
                         drawSpeedFill(rail, 0f, width, radius, fraction, phase?.value ?: -1f)
                     }
                 }
@@ -87,7 +93,7 @@ internal fun DrawScope.drawSpeedFill(
         val wave = .5f + .5f * cos((x - t) * (2f * PI.toFloat()))
         val hue = ((x * .80f - t + .74f + 24f) % 1f) * 360f
         val base = lerp(rail.low, rail.high, .10f + wave * .78f)
-        val color = lerp(base, Color.hsv(hue, .69f, 1f), blend)
+        val color = lerp(base, Color.hsv(hue, .69f, 1f), if (rail.trip) .84f + .16f * blend else blend)
         lerp(color, Color.White, .22f * wave.pow(4) * fraction)
     }
     val width = span + r * 2f

@@ -100,7 +100,7 @@ internal fun CaptionExportButton(vm: StudioViewModel, text: TimedText, correctio
         }
         StudioMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (text.synced) {
-                val reversed = !vm.bypass && vm.params[Param.REVERSE] > .5
+                val reversed = vm.reversed
                 Text(
                     if (reversed) appText(R.string.ui_matches_the_trim_and_speed_settings_reversed)
                     else appText(R.string.ui_timestamps_match_the_exported_audio_including_trim),

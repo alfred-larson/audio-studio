@@ -88,7 +88,7 @@ internal fun EditorMenu(vm: StudioViewModel, listen: () -> Unit, export: (() -> 
     var menu by rememberSaveable(audio.pcm.name) { mutableStateOf(false) }
     var cues by rememberSaveable(audio.pcm.name) { mutableStateOf(false) }
     if (cues) CueSheet(vm, audio) { cues = false }
-    IconButton(onClick = { menu = true }) { StudioIcon(Glyph.More, appText(R.string.ui_track_options)) }
+    StudioToolButton(onClick = { menu = true }) { StudioIcon(Glyph.More, appText(R.string.ui_track_options)) }
     if (!menu) return
     StudioSheet(onDismissRequest = { menu = false }) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
@@ -99,6 +99,10 @@ internal fun EditorMenu(vm: StudioViewModel, listen: () -> Unit, export: (() -> 
                 IconButton(onClick = { menu = false }) { StudioIcon(Glyph.Close, appText(R.string.ui_close_menu)) }
             }
             ActionItem(appText(R.string.ui_lyrics_and_player), Glyph.Lyrics, !vm.loading) { menu = false; listen() }
+            ActionItem(recognitionTitle(), Glyph.GraphicEq, !vm.loading && !vm.streaming) {
+                menu = false
+                vm.recognition.open(RecognitionFile.Editor(audio, vm.artwork.title))
+            }
             ActionItem(appText(R.string.ui_markers), Glyph.Bookmark, !vm.busy) { menu = false; cues = true }
             ActionItem(appText(R.string.ui_save_project), Glyph.Save, vm.canSaveProject) {
                 menu = false
@@ -121,8 +125,11 @@ internal fun PlayerButtons(
     val dock = zone == LayoutZone.DOCK
     val watch = if (zone == LayoutZone.TRANSPORT) LocalEditorPlay.current else null
     val room = zone == LayoutZone.ROOM_BUTTONS
-    val playSize = when {
+    val appearance = LocalAppearance.current
+    val preferredSize = when {
+        appearance.iris && (dock || compact) -> 48.dp
         dock || compact -> 54.dp
+        appearance.iris -> if (room) 60.dp else 56.dp
         room -> 64.dp
         else -> 60.dp
     }
@@ -131,26 +138,33 @@ internal fun PlayerButtons(
     val haptics = rememberPixelHaptics()
     var marks by rememberSaveable(vm.source?.pcm?.name) { mutableStateOf(false) }
     if (marks) vm.source?.let { CueSheet(vm, it) { marks = false } }
-    val connected = !dock && !compact && LocalAppearance.current.expressive
+    val connected = !dock && !compact && appearance.expressive
     ActionStrip(connected) { width ->
         val keys = actions.count { it in transportKeys }
         val hasPlay = "play" in actions
-        val free = width - 2.dp * (actions.size - 1).coerceAtLeast(0) -
+        val available = width - 2.dp * (actions.size - 1).coerceAtLeast(0)
+        // Fit the wider ring before the strip has to scroll. Never shrink a
+        // neighbouring key below its 48 dp touch target.
+        val playSize = if (appearance.iris && connected && hasPlay)
+            (available - 48.dp * (actions.size - 1)).coerceIn(48.dp, preferredSize) else preferredSize
+        val free = available -
             48.dp * (actions.size - keys - if (hasPlay) 1 else 0) - if (hasPlay) playSize else 0.dp
         val gap = if (connected && hasPlay) ((free - 48.dp * keys) / 2f).coerceIn(0.dp, 6.dp) else 0.dp
-        val keyWidth = if (connected) ((free - gap * 2f) / keys.coerceAtLeast(1)).coerceIn(48.dp, 66.dp) else null
+        val keyWidth = if (connected) ((free - gap * 2f) / keys.coerceAtLeast(1))
+            .coerceIn(48.dp, if (appearance.iris) 54.dp else 66.dp) else null
         for ((index, id) in actions.withIndex()) key(id) {
             when (id) {
-                "play" -> StudioActionButton(!vm.busy || vm.loading, {
+                "play" -> PlaybackButton(vm, !vm.busy || vm.loading, {
                     haptics.click()
                     if (vm.source == null) open?.invoke() else vm.togglePlay()
-                }, Modifier.padding(horizontal = gap).size(playSize).then(watch ?: Modifier), playing = vm.shouldPlay) {
+                }, Modifier.padding(horizontal = gap).size(playSize).then(watch ?: Modifier), playSize) {
                     val (icon, label) = when {
                         vm.source == null -> Glyph.Add to appText(R.string.ui_choose_file)
                         vm.shouldPlay -> Glyph.Pause to appText(R.string.ui_pause)
                         else -> Glyph.PlayArrow to appText(R.string.ui_cue_sheet_play)
                     }
-                    StudioIcon(icon, label, Modifier.size(if (room) 36.dp else if (dock) 30.dp else 34.dp))
+                    val iconSize = if (room) 36.dp else if (dock) 30.dp else 34.dp
+                    StudioIcon(icon, label, Modifier.size(if (appearance.iris) minOf(iconSize, playSize * .54f) else iconSize))
                 }
                 "start" -> TransportKey(actions, index, keyWidth, enabled, { vm.seek(vm.start) }) {
                     StudioIcon(Glyph.SkipPrevious, appText(R.string.ui_go_to_start))

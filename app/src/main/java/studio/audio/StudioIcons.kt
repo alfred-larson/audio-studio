@@ -120,6 +120,9 @@ enum class Glyph(val rounded: ImageVector, val outlined: ImageVector, val sharp:
     QueueMusic(Icons.AutoMirrored.Rounded.QueueMusic, Icons.AutoMirrored.Outlined.QueueMusic, Icons.AutoMirrored.Sharp.QueueMusic),
     AudioFile(Icons.Rounded.AudioFile, Icons.Outlined.AudioFile, Icons.Sharp.AudioFile),
     GraphicEq(Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq, Icons.Sharp.GraphicEq),
+    Mic(Icons.Rounded.Mic, Icons.Outlined.Mic, Icons.Sharp.Mic),
+    Phone(Icons.Rounded.Smartphone, Icons.Outlined.Smartphone, Icons.Sharp.Smartphone),
+    Copy(Icons.Rounded.ContentCopy, Icons.Outlined.ContentCopy, Icons.Sharp.ContentCopy),
     MusicNote(Icons.Rounded.MusicNote, Icons.Outlined.MusicNote, Icons.Sharp.MusicNote),
     Album(Icons.Rounded.Album, Icons.Outlined.Album, Icons.Sharp.Album),
     PlayArrow(Icons.Rounded.PlayArrow, Icons.Outlined.PlayArrow, Icons.Sharp.PlayArrow),
@@ -182,15 +185,17 @@ fun StudioActionButton(
     val source = remember { MutableInteractionSource() }
     val shape = studioPressShape(source, playing, join)
     val outline = style == ButtonStyle.OUTLINE
+    val trip = LocalTripPhase.current.takeIf { enabled && style == ButtonStyle.FILLED }
     FilledIconButton(
         enabled = enabled,
         onClick = onClick,
         shape = shape, interactionSource = source,
         modifier = if (outline) modifier.border(
             BorderStroke(1.5.dp, if (enabled) scheme.primary else scheme.outline), shape
-        ) else modifier,
+        ) else modifier.tripFill(trip, a.dark, shape, .35f),
         colors = when (style) {
-            ButtonStyle.FILLED -> IconButtonDefaults.filledIconButtonColors()
+            ButtonStyle.FILLED -> if (trip == null) IconButtonDefaults.filledIconButtonColors()
+                else IconButtonDefaults.filledIconButtonColors(containerColor = Color.Transparent, contentColor = a.tripInk)
             ButtonStyle.TONAL -> IconButtonDefaults.filledIconButtonColors(
                 containerColor = scheme.primaryContainer, contentColor = scheme.primary
             )

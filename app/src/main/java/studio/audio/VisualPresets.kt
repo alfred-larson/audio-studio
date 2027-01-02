@@ -19,7 +19,7 @@ enum class VisualVersion(val title: String) {
 enum class VisualStyle(
     val title: String,
     val shader: String,
-    val thumbnail: Int,
+    private val preview: Int?,
     vararg val presets: VisualPreset
 ) {
     // Shabon FX LiquidMetalBlob: studio metal, thin-film chrome and broad waves.
@@ -97,7 +97,31 @@ enum class VisualStyle(
         VisualPreset(StudioLabel("Silver"), 0x070c18, 0x7183a5, 0xe9f2ff, 0xffffff, .62f, 0f, 1.5f, .10f, 90f),
         VisualPreset(StudioLabel("Opal"), 0x090b29, 0x748aff, 0x30fff6, 0xff81dd, .44f, 1f, 1.65f, .26f, 70f),
         VisualPreset(StudioLabel("Cobalt"), 0x02072e, 0x2257d3, 0x35d5ff, 0xebfaff, .37f, 2f, 1.6f, .10f, 38f)
+    ),
+    // Fold scale, crease softness, reflected light intensity and starting phase.
+    PRISM("Prism Flow", "prism", R.drawable.visual_prism,
+        VisualPreset(StudioLabel("Фуксия", "Fuchsia", "Фуксія"), 0x7202af, 0xff00c6, 0xff690d, 0x1dffdd, .34f, .94f, 1.2f, 1f, 0f),
+        VisualPreset(StudioLabel("Лагуна", "Lagoon", "Лагуна"), 0x29078b, 0x2459ff, 0x00eab9, 0xff7ad4, .30f, .90f, 1.5f, .87f, 3.2f),
+        VisualPreset(StudioLabel("Коралл", "Coral", "Корал"), 0x7a0d5c, 0xff3159, 0xffaa28, 0xad8cff, .32f, 1f, 1.35f, .92f, 6.4f)
+    ),
+    // Surface scale, relief, key light and starting phase.
+    ONYX("Liquid Onyx", "onyx", R.drawable.visual_onyx,
+        VisualPreset(StudioLabel("Аметист", "Amethyst", "Аметист"), 0x020106, 0x360437, 0x9421ff, 0xff039f, .32f, 1f, 1f, 1f, 1.12f),
+        VisualPreset(StudioLabel("Кобальт", "Cobalt", "Кобальт"), 0x01030a, 0x0d1d52, 0x4150ff, 0x00f5ff, .28f, .92f, .96f, 1.04f, 3.6f),
+        VisualPreset(StudioLabel("Рубин", "Ruby", "Рубін"), 0x090103, 0x390619, 0xff204c, 0xff8231, .31f, .87f, 1.1f, .96f, 6.1f)
+    ),
+    // One continuous sequence or a single scene. The last four controls are
+    // scene, scale, chroma and phase. The chooser draws its own moving swatch.
+    BAD_TRIP("Bad Trip", "bad-trip", null,
+        VisualPreset(StudioLabel("Все сцены", "All scenes", "Усі сцени"), 0x32f5ff, 0xc2ff46, 0xff279f, 0x864aff, 1.2f, 0f, 1f, 1f, 0f),
+        VisualPreset(StudioLabel("Нити", "Filaments", "Нитки"), 0xff460a, 0xffdd12, 0x43fff7, 0xff4092, 1.2f, 1f, 1f, 1f, 0f),
+        VisualPreset(StudioLabel("Кислота", "Acid", "Кислота"), 0x70ff0a, 0x00ffbd, 0x0085ff, 0x942aff, 1.2f, 2f, 1f, 1f, 0f),
+        VisualPreset(StudioLabel("Ленты", "Ribbons", "Стрічки"), 0xff3594, 0xffdf25, 0x38ff76, 0x1bd9ff, 1.2f, 3f, 1f, 1f, 0f),
+        VisualPreset(StudioLabel("Глитч", "Glitch", "Глітч"), 0xff387a, 0xff8323, 0x11fff9, 0xc537ff, 1.2f, 4f, 1f, 1f, 0f),
+        VisualPreset(StudioLabel("Вихрь", "Vortex", "Вихор"), 0x4f65ff, 0x75ff33, 0xff2360, 0xffcd04, 1.2f, 5f, 1f, 1f, 0f)
     );
+
+    fun thumbnail(dark: Boolean) = if (this == ONYX && !dark) R.drawable.visual_onyx_day else preview
 
     val simulated get() = this == METAL || this == CHROME || this == RIBBONS
     val versions get() = when (this) {
